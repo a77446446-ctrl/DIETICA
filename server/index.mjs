@@ -8,7 +8,10 @@ import {
   ROOT_DIR,
   buildDatabaseUrlFromEnv,
   checkDatabaseReady,
+  setTestPool,
 } from './pg.mjs'
+import { runMigrations } from './migrate.mjs'
+import { createInMemorySqlPool } from './local-dev-pg.mjs'
 import {
   addUserDiaryItems,
   addUserWeight,
@@ -80,6 +83,34 @@ const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]'])
 const external = !LOCAL_HOSTS.has(HOST)
 const secureCookies = process.env.COOKIE_SECURE === 'true' || (external && process.env.COOKIE_SECURE !== 'false')
 const appPassword = (process.env.KALORIUM_APP_PASSWORD || '').trim()
+
+let localDevPool = null
+let localDevDefaultUserId = null
+
+function getLocalDevUserId(req) {
+  if (!localDevDefaultUserId || maxMode) return null
+  const cookies = parseCookies(req)
+  if (cookies.dietica_local_logged_out === '1') return null
+  return localDevDefaultUserId
+}
+
+export async function enableLocalDevStorageIfNeeded({
+  dataDir = path.join(ROOT_DIR, 'data'),
+  persistPath = path.join(ROOT_DIR, 'data', 'local-pg-state.json'),
+} = {}) {
+  if (external || maxMode || buildDatabaseUrlFromEnv({ migrator: false }) || (process.env.SETUP_TOKEN || '').trim()) {
+    return false
+  }
+  const pool = createInMemorySqlPool({ persistPath })
+  setTestPool(pool)
+  await runMigrations(pool, { appPassword })
+  pool.importLegacyData(dataDir)
+  pool.flushPersistSync()
+  localDevPool = pool
+  localDevDefaultUserId = pool.tables.users.has('local_dev_user') ? 'local_dev_user' : null
+  console.log('Локальный режим без PostgreSQL: данные сохраняются в data/local-pg-state.json')
+  return true
+}
 
 export function validateStartupEnv() {
   const missing = []
@@ -367,7 +398,8 @@ async function handleApi(req, res, urlObj) {
     const [initialized, settings] = await Promise.all([isAdminInitialized(), loadAppSettings()])
     const maxCfg = maxMode ? publicMaxConfig(settings) : { enabled: false, launchUrl: null }
     const webSession = !maxMode ? getWebUserSession(req) : null
-    const userState = webSession ? await loadUserState(webSession.userId) : null
+    const effectiveUserId = webSession?.userId || getLocalDevUserId(req)
+    const userState = effectiveUserId ? await loadUserState(effectiveUserId) : null
     return sendJson(res, 200, {
       adminInitialized: initialized,
       maxMode,
@@ -387,11 +419,15 @@ async function handleApi(req, res, urlObj) {
     try {
       const created = await registerWebUser(body?.username, body?.password, body?.displayName)
       const token = createSessionToken({ role: 'user', userId: created.id })
+      const cookies = [
+        buildCookie('dietica_user_session', token, 60 * 60 * 24 * 30),
+        ...(localDevPool ? [buildCookie('dietica_local_logged_out', '', 0)] : []),
+      ]
       return sendJson(
         res,
         201,
         { ok: true, user: created },
-        { 'Set-Cookie': buildCookie('dietica_user_session', token, 60 * 60 * 24 * 30) },
+        { 'Set-Cookie': cookies.length === 1 ? cookies[0] : cookies },
       )
     } catch (err) {
       return sendJson(res, err?.statusCode || 400, { error: err instanceof Error ? err.message : 'Ошибка регистрации' })
@@ -408,20 +444,28 @@ async function handleApi(req, res, urlObj) {
       return sendJson(res, 401, { error: 'Неверный логин или пароль' })
     }
     const token = createSessionToken({ role: 'user', userId: user.id })
+    const cookies = [
+      buildCookie('dietica_user_session', token, 60 * 60 * 24 * 30),
+      ...(localDevPool ? [buildCookie('dietica_local_logged_out', '', 0)] : []),
+    ]
     return sendJson(
       res,
       200,
       { ok: true, user },
-      { 'Set-Cookie': buildCookie('dietica_user_session', token, 60 * 60 * 24 * 30) },
+      { 'Set-Cookie': cookies.length === 1 ? cookies[0] : cookies },
     )
   }
 
   if (pathname === '/api/auth/logout' && method === 'POST') {
+    const cookies = [
+      buildCookie('dietica_user_session', '', 0),
+      ...(localDevPool ? [buildCookie('dietica_local_logged_out', '1', 60 * 60 * 24 * 30)] : []),
+    ]
     return sendJson(
       res,
       200,
       { ok: true },
-      { 'Set-Cookie': buildCookie('dietica_user_session', '', 0) },
+      { 'Set-Cookie': cookies.length === 1 ? cookies[0] : cookies },
     )
   }
 
@@ -460,7 +504,7 @@ async function handleApi(req, res, urlObj) {
     if (await isAdminInitialized()) {
       return sendJson(res, 409, { error: 'Первый администратор уже создан. Повторная настройка запрещена.' })
     }
-    const expectedSetupToken = (process.env.SETUP_TOKEN || '').trim()
+    const expectedSetupToken = (process.env.SETUP_TOKEN || (localDevPool ? 'local-dev-setup-24-chars' : '')).trim()
     if (!expectedSetupToken) {
       return sendJson(res, 503, { error: 'На сервере не задан ключ установки SETUP_TOKEN' })
     }
@@ -734,7 +778,7 @@ async function handleApi(req, res, urlObj) {
     }
   } else {
     const webSess = getWebUserSession(req)
-    userId = webSess?.userId || null
+    userId = webSess?.userId || getLocalDevUserId(req)
     if (!userId) {
       return sendJson(res, 401, { error: 'Войдите или создайте личный аккаунт дневника', code: 'AUTH_REQUIRED' })
     }
@@ -1146,7 +1190,18 @@ export async function handleRequest(req, res) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   validateStartupEnv()
-  http.createServer(handleRequest).listen(PORT, HOST, () => {
+  await enableLocalDevStorageIfNeeded()
+  const server = http.createServer(handleRequest)
+  server.listen(PORT, HOST, () => {
     console.log(`Сервер DIETICA запущен на ${HOST}:${PORT}`)
+  })
+  const shutdown = () => {
+    localDevPool?.flushPersistSync?.()
+    server.close(() => process.exit(0))
+  }
+  process.on('SIGINT', shutdown)
+  process.on('SIGTERM', shutdown)
+  process.on('exit', () => {
+    localDevPool?.flushPersistSync?.()
   })
 }
