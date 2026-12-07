@@ -876,3 +876,115 @@ test('Картошка жареная с мясом даёт картофель 
     globalThis.fetch = providerFetch
   }
 })
+
+test('Разговорные фразы, время приёма пищи и диктовка без запятых сразу находят базовые блюда в полной базе', async () => {
+  const queries = [
+    'на утро на завтрак каша овсяная, чай без сахара, печенье',
+    'на утро там я съел каша овсяная и выпил чай без сахара и печенье',
+    'на утро на завтрак каша овсяная чай без сахара печенье',
+    'на утро на завтра каша овсяная в Чай без сахара, печенье',
+  ]
+  for (const text of queries) {
+    const { status, result } = await request('POST', '/api/foods/match-text', { text }, { cookie: userCookie })
+    assert.equal(status, 200)
+    assert.equal(result.mealType, 'breakfast', text)
+    assert.equal(result.allSegmentsMatched, true, text)
+    assert.equal(result.needsClarification, false, text)
+    assert.equal(result.items.length, 3, text)
+    assert.equal(result.items[0].foodId, 'grain-oatmeal-milk', text)
+    assert.equal(result.items[0].grams, 250, text)
+    assert.equal(result.items[1].foodId, 'drink-tea', text)
+    assert.equal(result.items[1].grams, 250, text)
+    assert.match(result.items[2].name, /^Печенье$/i, text)
+  }
+
+  const plainOatmeal = await request('POST', '/api/foods/match-text', { text: 'каша овсяная' }, { cookie: userCookie })
+  assert.equal(plainOatmeal.status, 200)
+  assert.equal(plainOatmeal.result.allSegmentsMatched, true)
+  assert.equal(plainOatmeal.result.items[0].foodId, 'grain-oatmeal-milk')
+  assert.equal(plainOatmeal.result.items[0].grams, 250)
+  assert.ok(plainOatmeal.result.items[0].alternatives?.some((alt) => alt.foodId === 'grain-oatmeal-water'))
+
+  const waterOatmeal = await request('POST', '/api/foods/match-text', { text: 'каша овсяная на воде' }, { cookie: userCookie })
+  assert.equal(waterOatmeal.status, 200)
+  assert.equal(waterOatmeal.result.items[0].foodId, 'grain-oatmeal-water')
+  assert.equal(waterOatmeal.result.items[0].grams, 250)
+
+  const eggs = await request('POST', '/api/foods/match-text', { text: 'на утро я съел три яйца на завтрак' }, { cookie: userCookie })
+  assert.equal(eggs.status, 200)
+  assert.equal(eggs.result.mealType, 'breakfast')
+  assert.equal(eggs.result.allSegmentsMatched, true)
+  assert.deepEqual([eggs.result.items[0].foodId, eggs.result.items[0].grams], ['dairy-egg-boiled', 165])
+
+  const unsepWithWeights = await request('POST', '/api/foods/match-text', {
+    text: 'утром гречка 200 г куриная грудка гриль 150 г огурец 120 г',
+  }, { cookie: userCookie })
+  assert.equal(unsepWithWeights.status, 200)
+  assert.equal(unsepWithWeights.result.mealType, 'breakfast')
+  assert.equal(unsepWithWeights.result.allSegmentsMatched, true)
+  assert.deepEqual(
+    unsepWithWeights.result.items.map((it) => [it.foodId, it.grams]),
+    [['grain-buckwheat', 200], ['meat-chicken-breast-grill', 150], ['veg-cucumber', 120]],
+  )
+
+  const sweetTeaBreakfast = await request('POST', '/api/foods/match-text', {
+    text: 'на утро перловая каша чай сладкий',
+  }, { cookie: userCookie })
+  assert.equal(sweetTeaBreakfast.status, 200)
+  assert.equal(sweetTeaBreakfast.result.mealType, 'breakfast')
+  assert.equal(sweetTeaBreakfast.result.allSegmentsMatched, true)
+  assert.deepEqual(
+    sweetTeaBreakfast.result.items.map((it) => [it.foodId, it.grams]),
+    [['grain-pearl-barley', 200], ['drink-tea', 250], ['des-sugar', 10]],
+  )
+
+  const mixedWithUnknownBread = await request('POST', '/api/foods/match-text', {
+    text: 'на утро перловая каша чай сладкий и два жареных кусочка хлеба',
+  }, { cookie: userCookie })
+  assert.equal(mixedWithUnknownBread.status, 200)
+  assert.equal(mixedWithUnknownBread.result.mealType, 'breakfast')
+  assert.equal(mixedWithUnknownBread.result.allSegmentsMatched, false)
+  assert.deepEqual(
+    mixedWithUnknownBread.result.items.map((it) => [it.foodId, it.grams]),
+    [['grain-pearl-barley', 200], ['drink-tea', 250], ['des-sugar', 10]],
+  )
+  assert.deepEqual(mixedWithUnknownBread.result.unresolvedItems, [{ name: 'два жареных кусочка хлеба', reason: 'catalog' }])
+
+  const teaThreeSpoons = await request('POST', '/api/foods/match-text', {
+    text: 'чай черный с сахаром 3 ложечки',
+  }, { cookie: userCookie })
+  assert.equal(teaThreeSpoons.status, 200)
+  assert.equal(teaThreeSpoons.result.allSegmentsMatched, true)
+  assert.deepEqual(
+    teaThreeSpoons.result.items.map((it) => [it.foodId, it.grams]),
+    [['drink-tea', 250], ['des-sugar', 15]],
+  )
+
+  const providerFetch = globalThis.fetch
+  globalThis.fetch = async (_url, opts) => {
+    const body = JSON.parse(opts.body)
+    return completion(body.model, {
+      mealType: 'breakfast',
+      needsClarification: false,
+      confidence: 0.9,
+      items: [
+        { name: 'Перловка отварная', grams: 200, confidence: 0.92 },
+        { name: 'Чай чёрный с сахаром', grams: 220, confidence: 0.9, assistantEstimate: { kcalPer100: 12, proteinPer100: 0, fatPer100: 0, carbsPer100: 3 } },
+      ],
+    })
+  }
+  try {
+    const aiGroundedTea = await request('POST', '/api/ai/analyze-food', {
+      text: 'на утро перловка и чай черный с сахаром',
+    }, { cookie: userCookie })
+    assert.equal(aiGroundedTea.status, 200)
+    assert.equal(aiGroundedTea.result.needsClarification, false)
+    assert.deepEqual(
+      aiGroundedTea.result.items.map((it) => [it.foodId, it.grams, Boolean(it.groundedFromCatalog)]),
+      [['grain-pearl-barley', 200, true], ['drink-tea', 220, true], ['des-sugar', 10, true]],
+    )
+    assert.ok(aiGroundedTea.result.items.every((it) => !it.estimateSource))
+  } finally {
+    globalThis.fetch = providerFetch
+  }
+})

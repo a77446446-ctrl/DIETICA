@@ -170,6 +170,8 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
   const streamRef = useRef<MediaStream | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const recognitionRef = useRef<any>(null)
+  const silenceTimerRef = useRef<number | null>(null)
+  const voiceAbortRef = useRef(false)
   const audioCtxRef = useRef<AudioContext | null>(null)
   const audioStreamRef = useRef<MediaStream | null>(null)
   const audioRafRef = useRef<number | null>(null)
@@ -261,7 +263,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     setSaveError('')
     if (!open) {
       stopCamera()
-      stopListening()
+      stopListening(true)
       setCapturedImage(null)
       setResult(null)
       setDraftItems([])
@@ -302,7 +304,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     return () => {
       analysisEpoch.current++
       stopCamera()
-      stopListening()
+      stopListening(true)
     }
   }, [])
 
@@ -352,7 +354,16 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     }
   }
 
-  const stopListening = () => {
+  const clearVoiceSilenceTimer = () => {
+    if (silenceTimerRef.current !== null) {
+      window.clearTimeout(silenceTimerRef.current)
+      silenceTimerRef.current = null
+    }
+  }
+
+  const stopListening = (abort = false) => {
+    clearVoiceSilenceTimer()
+    voiceAbortRef.current = abort
     try {
       recognitionRef.current?.stop()
     } catch {
@@ -373,40 +384,72 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
       return
     }
     if (listening) {
-      stopListening()
+      stopListening(false)
       return
     }
     setErrorMsg('')
+    voiceAbortRef.current = false
     const rec = new SpeechRec()
     rec.lang = 'ru-RU'
     rec.interimResults = true
-    rec.continuous = false
+    rec.continuous = true
     recognitionRef.current = rec
     setListeningTarget(target)
     void startAudioMeter()
 
-    let finalTranscript = ''
+    const scheduleSilenceStop = (ms: number) => {
+      clearVoiceSilenceTimer()
+      silenceTimerRef.current = window.setTimeout(() => {
+        stopListening(false)
+      }, ms)
+    }
+    // Ждём до 8 секунд до первой фразы, чтобы пользователь успел собраться с мыслями
+    scheduleSilenceStop(8000)
+
+    let latestTranscript = ''
     rec.onresult = (event: any) => {
       speechBurstUntilRef.current = Date.now() + 550
       setSoundActive(true)
+      // После каждого слова даём паузу 4.5 секунды на раздумье, прежде чем завершить диктовку
+      scheduleSilenceStop(4500)
+      let nextFinal = ''
+      let lastPiece = ''
       let interim = ''
-      for (let i = event.resultIndex; i < event.results.length; i++) {
-        const piece = event.results[i][0].transcript
-        if (event.results[i].isFinal) finalTranscript += `${piece} `
-        else interim += piece
+      for (let i = 0; i < event.results.length; i++) {
+        const res = event.results[i]
+        const piece = String(res[0]?.transcript || '').trim()
+        if (!piece) continue
+        if (res.isFinal) {
+          if (piece.toLowerCase() !== lastPiece.toLowerCase()) {
+            nextFinal = piece.toLowerCase().startsWith(nextFinal.toLowerCase()) && nextFinal
+              ? piece
+              : nextFinal
+                ? `${nextFinal} ${piece}`
+                : piece
+            lastPiece = piece
+          }
+        } else {
+          interim = interim ? `${interim} ${piece}` : piece
+        }
       }
-      const combined = (finalTranscript + interim).trim()
-      if (target === 'main') setTextInput(combined)
-      else setClarifyInput(combined)
+      const combined = [nextFinal, interim].filter(Boolean).join(' ').trim()
+      if (combined) {
+        latestTranscript = combined
+        if (target === 'main') setTextInput(combined)
+        else setClarifyInput(combined)
+      }
     }
     rec.onerror = () => {
+      clearVoiceSilenceTimer()
       setListeningTarget(null)
       stopAudioMeter()
     }
     rec.onend = () => {
+      clearVoiceSilenceTimer()
       setListeningTarget(null)
       stopAudioMeter()
-      const spoken = finalTranscript.trim()
+      if (voiceAbortRef.current) return
+      const spoken = latestTranscript.trim()
       if (spoken && target === 'main') {
         void runAnalysis({ text: spoken, image: mode === 'camera' ? capturedImage || undefined : undefined })
       } else if (spoken && target === 'clarify') {
@@ -416,6 +459,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     try {
       rec.start()
     } catch {
+      clearVoiceSilenceTimer()
       setListeningTarget(null)
       stopAudioMeter()
     }
@@ -636,27 +680,30 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     try {
       let response: AnalyzeFoodResponse | null = trySwapAlternativeFromText()
 
+      const requestAssistantAnalysis = () =>
+        api.analyzeFood({
+          imageBase64: imageToSend,
+          text: queryText,
+          history: effectiveHistory,
+          currentItems: baseDrafts.length > 0
+            ? baseDrafts.map((it) => ({
+                foodId: it.foodId,
+                name: it.name,
+                grams: it.grams,
+                kcalPer100: it.kcalPer100,
+                proteinPer100: it.proteinPer100,
+                fatPer100: it.fatPer100,
+                carbsPer100: it.carbsPer100,
+              }))
+            : undefined,
+          mealHint: explicitMeal,
+          localHour: currentNow.getHours(),
+          localMinutes,
+        })
+
       if (!response && useAi) {
         try {
-          response = await api.analyzeFood({
-            imageBase64: imageToSend,
-            text: queryText,
-            history: effectiveHistory,
-            currentItems: baseDrafts.length > 0
-              ? baseDrafts.map((it) => ({
-                  foodId: it.foodId,
-                  name: it.name,
-                  grams: it.grams,
-                  kcalPer100: it.kcalPer100,
-                  proteinPer100: it.proteinPer100,
-                  fatPer100: it.fatPer100,
-                  carbsPer100: it.carbsPer100,
-                }))
-              : undefined,
-            mealHint: explicitMeal,
-            localHour: currentNow.getHours(),
-            localMinutes,
-          })
+          response = await requestAssistantAnalysis()
         } catch (aiErr) {
           if (queryText) {
             const localRes = await resolveLocalClarify()
@@ -686,6 +733,18 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
           response.needsClarification = true
           if (response.allSegmentsMatched) {
             response.clarificationQuestion = 'Распознавание фото недоступно. Проверьте блюда и порции, подобранные по подписи.'
+          }
+        } else if (queryText && aiStatus.configured && !response.allSegmentsMatched) {
+          try {
+            response = await requestAssistantAnalysis()
+          } catch {
+            response = {
+              ...response,
+              needsClarification: true,
+              clarificationQuestion: response.allSegmentsMatched
+                ? 'Ассистент временно недоступен. Проверьте блюда и порции, подобранные по базе, перед сохранением.'
+                : 'Ассистент сейчас недоступен, а в базе не нашлось точного совпадения. Уточните состав и вес или выберите блюдо вручную.',
+            }
           }
         }
       }
@@ -1045,7 +1104,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     if (nextMode === mode) return
     analysisEpoch.current++
     setLoading(false)
-    if (listening) stopListening()
+    if (listening) stopListening(true)
     setMode(nextMode)
     setErrorMsg('')
     setSaveError('')
@@ -1406,7 +1465,9 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                       }}
                     />
                     <span className="text-[var(--text-secondary)]">
-                      {soundActive ? 'Сигнал голоса поступает' : 'Ожидаю звук с микрофона'}
+                      {soundActive
+                        ? 'Слушаю... Пауза до 4–5 сек. не прерывает запись'
+                        : 'Ожидаю звук с микрофона'}
                     </span>
                   </div>
                 )}
@@ -1417,14 +1478,17 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
               </div>
 
               <div className="assistant-voice-entry">
-                <input
-                  type="text"
+                <textarea
+                  rows={2}
                   name="kalorium-voice-text-input"
                   autoComplete="off"
                   value={textInput}
                   onChange={(e) => setTextInput(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter') void runAnalysis({ text: textInput })
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault()
+                      void runAnalysis({ text: textInput })
+                    }
                   }}
                   placeholder="Напишите или продиктуйте блюдо и примерный вес..."
                   className="bio-input min-w-0 text-sm"

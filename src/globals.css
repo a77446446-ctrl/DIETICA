@@ -2394,6 +2394,13 @@ body:has(.assistant-sheet[open]) { overflow: hidden; }
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 8px;
+  align-items: stretch;
+}
+
+.assistant-voice-entry textarea.bio-input {
+  resize: none;
+  line-height: 1.35;
+  min-height: 54px;
 }
 
 .assistant-result {

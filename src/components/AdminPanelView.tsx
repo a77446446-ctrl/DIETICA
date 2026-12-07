@@ -54,6 +54,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   const [checkingSession, setCheckingSession] = useState(true)
   const [adminInitialized, setAdminInitialized] = useState(true)
   const [authenticated, setAuthenticated] = useState(false)
+  const [secureCookies, setSecureCookies] = useState(false)
   const [isDefaultPassword, setIsDefaultPassword] = useState(false)
   const [setupTokenInput, setSetupTokenInput] = useState('')
   const [setupPassword, setSetupPassword] = useState('')
@@ -121,19 +122,29 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
         const s = await api.getAdminSession()
         setAdminInitialized(s.initialized)
         setIsDefaultPassword(s.isDefaultPassword)
+        setSecureCookies(s.secureCookies)
         if (s.authenticated) {
           const settings = await api.getAdminSettings()
           applyAdminData(settings)
           setAuthenticated(true)
         }
       } catch {
-        // not logged in
+        // Если сервер недоступен, оставляем вход доступным для повторной попытки.
       } finally {
         setCheckingSession(false)
       }
     }
     void load()
   }, [])
+
+  const confirmAdminSession = async (settings: AdminSettingsResponse) => {
+    const session = await api.getAdminSession()
+    if (!session.authenticated) {
+      throw new Error('Браузер не сохранил сессию администратора. Откройте админку по HTTPS и проверьте, разрешены ли файлы cookie для этого адреса.')
+    }
+    applyAdminData(settings)
+    setAuthenticated(true)
+  }
 
   const handleSetup = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -148,12 +159,11 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     }
     try {
       const res = await api.adminSetup(setupTokenInput.trim(), setupPassword)
-      applyAdminData(res)
       setAdminInitialized(true)
-      setAuthenticated(true)
       setSetupTokenInput('')
       setSetupPassword('')
       setSetupPasswordConfirm('')
+      await confirmAdminSession(res)
       await onConfigChanged()
     } catch (err) {
       setLoginError(err instanceof Error ? err.message : 'Ошибка первоначальной настройки')
@@ -165,10 +175,8 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     setLoginError('')
     try {
       const res = await api.adminLogin(loginPassword)
-      applyAdminData(res)
-      setAdminInitialized(true)
-      setAuthenticated(true)
       setLoginPassword('')
+      await confirmAdminSession(res)
     } catch (err) {
       setLoginError(err instanceof Error ? err.message : 'Ошибка входа')
     }
@@ -260,6 +268,18 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
         <Loader2 className="w-5 h-5 animate-spin mr-2 text-[var(--accent-ink)]" />
         Проверка сессии администратора...
       </div>
+    )
+  }
+
+  const { protocol, hostname } = window.location
+  if (secureCookies && protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(hostname)) {
+    return (
+      <main className="admin-login bio-card glass space-y-3">
+        <h2 className="text-xl font-extrabold text-[var(--text-primary)]">Для входа в админку нужен HTTPS</h2>
+        <p className="text-sm leading-relaxed text-[var(--text-secondary)]">
+          Откройте /admin на HTTPS-домене приложения из Coolify. На временном HTTP-адресе браузер не сможет сохранить защищённую сессию.
+        </p>
+      </main>
     )
   }
 

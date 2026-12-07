@@ -243,7 +243,9 @@ export const api = {
   getAdminMaxStatistics: (days: number, signal?: AbortSignal) =>
     request<MaxStatistics>(`/api/admin/max/stats?days=${days}`, { signal }),
   getAdminSession: () =>
-    request<{ initialized: boolean; authenticated: boolean; isDefaultPassword: boolean }>('/api/admin/session'),
+    request<{ initialized: boolean; authenticated: boolean; isDefaultPassword: boolean; secureCookies: boolean }>(
+      '/api/admin/session', { cache: 'no-store' },
+    ),
 
   adminSetup: (setupToken: string, password: string) =>
     request<AdminSettingsResponse & { ok: boolean }>('/api/admin/setup', {

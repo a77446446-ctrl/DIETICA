@@ -494,17 +494,31 @@ function selectCandidatesForSegments(baseEntries, text, seenIds, perSegmentLimit
     const words = queryNorm.split(' ').filter((w) => w.length >= 3)
     if (words.length === 0) continue
 
+    const isLongUnseparated = words.length >= 4
+    const wordStems = words.map((w) => ({
+      w,
+      stem: w.length > 4 && !/^сыр/i.test(w) ? w.slice(0, -1) : w,
+      bucket: isLongUnseparated && !/^(?:без|при|для|под|над|про)$/i.test(w) ? [] : null,
+    }))
+
     const scored = []
     for (const entry of baseEntries) {
       if (entry.item.source === 'ai' || entry.item.source === 'reference') continue
       let hits = 0
-      for (const w of words) {
-        const stem = w.length > 4 && !/^сыр/i.test(w) ? w.slice(0, -1) : w
-        if (entry.searchNorm.includes(stem)) hits += 1
+      const storeMatchBoost = extracted.store && entry.storeNames.includes(extracted.store) ? 350 : 0
+      const imgBoost = entry.item.imageUrl ? 12 : 0
+      for (const ws of wordStems) {
+        if (entry.searchNorm.includes(ws.stem)) {
+          hits += 1
+          if (ws.bucket) {
+            ws.bucket.push({
+              item: entry.item,
+              score: storeMatchBoost + imgBoost + scoreFoodSearchRelevance(entry.item, ws.w) + entry.sourceRank * 10,
+            })
+          }
+        }
       }
       if (hits > 0) {
-        const storeMatchBoost = extracted.store && entry.storeNames.includes(extracted.store) ? 350 : 0
-        const imgBoost = entry.item.imageUrl ? 12 : 0
         scored.push({
           item: entry.item,
           score: hits * 100 + storeMatchBoost + imgBoost + scoreFoodSearchRelevance(entry.item, queryNorm) + entry.sourceRank * 10,
@@ -516,6 +530,18 @@ function selectCandidatesForSegments(baseEntries, text, seenIds, perSegmentLimit
       if (!seenIds.has(s.item.id)) {
         seenIds.add(s.item.id)
         selected.push(s.item)
+      }
+    }
+    if (isLongUnseparated) {
+      for (const ws of wordStems) {
+        if (!ws.bucket || ws.bucket.length === 0) continue
+        ws.bucket.sort((a, b) => b.score - a.score)
+        for (const s of ws.bucket.slice(0, 15)) {
+          if (!seenIds.has(s.item.id)) {
+            seenIds.add(s.item.id)
+            selected.push(s.item)
+          }
+        }
       }
     }
   }
@@ -650,18 +676,51 @@ async function groundAnalyzedItemWithCatalog(userState, aiItem, hasImage) {
     catalogNameMatches(matched.items[0].name)
   ) {
     const ref = matched.items[0]
-    return analyzedPortion(
-      {
-        ...ref,
-        alternatives: hasImage ? ref.alternatives?.filter((option) => catalogNameMatches(option.name)) : ref.alternatives,
-        confidence: Math.min(aiItem.confidence ?? ref.confidence, ref.confidence),
-        photoLocation: aiItem.location || aiItem.photoLocation,
-        portionNeedsReview: !aiItem.grams,
-        portionNote: aiItem.grams ? 'Проверьте вес порции.' : 'Указан обычный вес порции. Проверьте его.',
-        groundedFromCatalog: true,
-      },
-      aiItem.grams || ref.grams,
-    )
+    return [
+      analyzedPortion(
+        {
+          ...ref,
+          alternatives: hasImage ? ref.alternatives?.filter((option) => catalogNameMatches(option.name)) : ref.alternatives,
+          confidence: Math.min(aiItem.confidence ?? ref.confidence, ref.confidence),
+          photoLocation: aiItem.location || aiItem.photoLocation,
+          portionNeedsReview: !aiItem.grams,
+          portionNote: aiItem.grams ? 'Проверьте вес порции.' : 'Указан обычный вес порции. Проверьте его.',
+          groundedFromCatalog: true,
+        },
+        aiItem.grams || ref.grams,
+      ),
+    ]
+  }
+  if (
+    !hasImage &&
+    matched.allSegmentsMatched &&
+    matched.items.length >= 2 &&
+    matched.items.every((it) => it.confidence >= 0.85) &&
+    preservesFoodTraits(aiItem.name, matched.items.map((it) => it.name))
+  ) {
+    const hasDrinkAndSweetener =
+      matched.items.length === 2 &&
+      matched.items[0].category === 'Напитки' &&
+      matched.items[1].foodId === 'des-sugar'
+    return matched.items.map((ref, idx) => {
+      const targetGrams = hasDrinkAndSweetener && idx === 0 ? aiItem.grams || ref.grams : ref.grams
+      return analyzedPortion(
+        {
+          ...ref,
+          confidence: Math.min(aiItem.confidence ?? ref.confidence, ref.confidence),
+          photoLocation: aiItem.location || aiItem.photoLocation,
+          portionNeedsReview: idx === 0 && !aiItem.grams ? true : ref.portionNeedsReview,
+          portionNote:
+            hasDrinkAndSweetener && idx === 1
+              ? ref.portionNote || 'Уточните количество сахара.'
+              : hasDrinkAndSweetener && idx === 0 && aiItem.grams
+                ? 'Проверьте объём напитка.'
+                : ref.portionNote,
+          groundedFromCatalog: true,
+        },
+        targetGrams,
+      )
+    })
   }
   return null
 }
@@ -761,13 +820,17 @@ export async function groundAnalyzeResultWithCatalog(userState, result, opts = {
   const unresolvedItems = []
   for (const item of result.items) {
     const reason = item.needsIdentification ? 'identification' : !item.grams ? 'portion' : null
-    const match = !reason || opts.hasImage ? await groundAnalyzedItemWithCatalog(userState, item, opts.hasImage) : null
-    const food = reason ? null : match
-    const calculated = food || await estimateAnalyzedItem(userState, item, match, { hasImage: Boolean(opts.hasImage) })
-    if (calculated) {
-      grounded.push(calculated)
+    const matches = !reason || opts.hasImage ? await groundAnalyzedItemWithCatalog(userState, item, opts.hasImage) : null
+    if (!reason && matches && matches.length > 0) {
+      grounded.push(...matches)
     } else {
-      unresolvedItems.push({ name: item.name, location: item.location, reason: reason || 'catalog' })
+      const singleMatch = matches?.[0] || null
+      const calculated = await estimateAnalyzedItem(userState, item, singleMatch, { hasImage: Boolean(opts.hasImage) })
+      if (calculated) {
+        grounded.push(calculated)
+      } else {
+        unresolvedItems.push({ name: item.name, location: item.location, reason: reason || 'catalog' })
+      }
     }
   }
   const text = String(opts.text || '').trim()

@@ -491,6 +491,7 @@ async function handleApi(req, res, urlObj) {
       initialized,
       authenticated: Boolean(session && initialized),
       isDefaultPassword: false,
+      secureCookies,
     })
   }
 
