@@ -741,17 +741,18 @@ export async function analyzeFoodWithPositionApi(db, payload, catalogHints = [])
     : ''
 
   const systemPrompt = `Ты распознаёшь блюда по фото и описанию для дневника питания «Диетика».
-Сервер ищет КБЖУ в каталоге или справочнике. Для фото он может использовать приблизительную оценку. Опирайся на видимые признаки и подпись пользователя.
+Сервер сначала ищет точные КБЖУ в каталоге и справочнике. Если блюда или такого способа приготовления нет в подсказках каталога, ты можешь разделить сложное домашнее блюдо на отдельные продукты каталога с весом ИЛИ вернуть само блюдо с приблизительной оценкой КБЖУ на 100 г.
 
-Верни валидный JSON с полями mealType (breakfast, lunch, dinner или snack), needsClarification (boolean), confidence (число от 0 до 1) и items (массив объектов с полями name на русском, grams и confidence).
+Верни валидный JSON с полями mealType (breakfast, lunch, dinner или snack), needsClarification (boolean), confidence (число от 0 до 1) и items (массив объектов с полями name на русском, grams, confidence и необязательным assistantEstimate).
+Если в подсказках каталога нет точного совпадения по составу и способу приготовления (например «сало жареное» или «картофель жареный на сале»), укажи в позиции объект assistantEstimate с числовыми полями kcalPer100, proteinPer100, fatPer100, carbsPer100 и необязательным fiberPer100 (для готовой съедобной части на 100 г).
 
 Используй указанный пользователем приём пищи или вариант "${fallbackMeal}" по умолчанию.
-Используй вес из описания. Если указан объём, количество или только фото, оцени вес по размеру посуды, видимым ориентирам и числу порций.
+Используй вес из описания. Если указан объём, количество или только название/фото, оцени стандартный вес порции.
 Сохраняй названное блюдо, вид мяса, часть продукта, способ приготовления и существенные добавки. Если способ неизвестен, используй нейтральное название.
 Если видна этикетка, используй название и бренд с упаковки.
 Перечисли все основные блюда и компоненты. Учитывай последние уточнения пользователя о составе и весе.
 Если пользователь исправляет одну позицию из предыдущего результата, верни весь обновлённый список и сохрани остальные позиции.
-Укажи needsClarification=true, если компонент не распознан или состав неоднозначен.${hintsBlock}${photoInstructions}`
+Укажи needsClarification=true, если компонент совсем не распознан или состав неоднозначен.${hintsBlock}${photoInstructions}`
 
   const messages = [{ role: 'system', content: systemPrompt }]
 
@@ -826,6 +827,7 @@ export async function analyzeFoodWithPositionApi(db, payload, catalogHints = [])
       needsIdentification: item.needsIdentification === true,
       location: typeof item.location === 'string' ? item.location.trim().slice(0, 80) : undefined,
       photoEstimate: hasImage ? item.photoEstimate : undefined,
+      assistantEstimate: item.assistantEstimate,
     }]
   })
 

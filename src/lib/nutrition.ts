@@ -548,6 +548,10 @@ function mentionsAddedOil(text: string) {
   return /(?:^|\s)(?:(?:с|со|в|на)\s+(?:[а-я]+\s+){0,2}масл(?:ом|е)|(?:с|со)\s+добавлением\s+(?:[а-я]+\s+)?масла)(?=\s|$)/.test(normalizeRu(text))
 }
 
+function mentionsSalo(text: string) {
+  return /(?:^|\s)(?:(?:на|с|со)\s+(?:топлен\S*\s+)?сал(?:е|ом)|со\s+шкварк\S*)(?=\s|$)/.test(normalizeRu(text))
+}
+
 function mentionsWithoutSugar(text: string) {
   return /(?:^|\s)без\s+(?:добавления\s+)?сахар(?:а|ом|у)?(?=\s|$)/.test(normalizeRu(text))
 }
@@ -566,6 +570,7 @@ export function preservesFoodTraits(text: string, names: string[]) {
     && requested.proteinStems.every((protein) => matched.proteinStems.includes(protein))
     && requested.coreStems.filter((part) => specificParts.test(part)).every((part) => matched.coreStems.includes(part))
     && !(mentionsAddedOil(text) && names.some((name) => /без масла/i.test(name)))
+    && !(mentionsSalo(text) && !names.some((name) => /(?:сал|шквар|шпик)/i.test(normalizeRu(name))))
     && !(mentionsWithSugar(text) && names.some((name) => /без\s+сахар/i.test(name)))
     && !(mentionsWithoutSugar(text) && names.some((name) => /\bс\s+сахар/i.test(name)))
 }
@@ -761,6 +766,20 @@ function scoreFoodMatch(
         }
       }
       continue
+    }
+
+    // Не позволяем сложному блюду («Блинчики с мясом», «Ватрушка с творогом») подменять отдельный продукт из начинки/гарнира
+    const candPrepMatch = cand.match(/^(.+?)\s+(?:с|со|под|над|на|в|во|из|к)\s+(.+)$/)
+    if (candPrepMatch) {
+      const headWords = matchWords(candPrepMatch[1])
+      const headProf = analyzeWordsProfile(headWords)
+      if (
+        headWords.length > 0 &&
+        (headProf.coreWords.length > 0 || headProf.proteinStems.length > 0) &&
+        !headWords.some((hw) => segWords.some((sw) => wordsMatchRu(sw, hw)))
+      ) {
+        continue
+      }
     }
 
     // Ключевые слова блюда (напр. «ножка», «котлет», «грудк»): без их совпадения подмена по мясу/варке запрещена
@@ -997,7 +1016,16 @@ function collectFoodAlternatives(
 
     // Проверяем совпадение основы блюда (или явного синонима при том же мясе, напр. рулька <-> свиная ножка)
     const allCandStems = new Set([...baseNameProf.coreStems, ...synonymCores])
+    const isGenericMeatMatch =
+      anchorCore === 'мяс' &&
+      bestFood.category === 'Мясо и птица' &&
+      food.id.startsWith('meat-') &&
+      !food.brand &&
+      !(food.stores && food.stores.length) &&
+      !/(?:шашлык|люля|соус|терияки)/i.test(food.name) &&
+      (segProfile.methodStems.length === 0 || segProfile.methodStems.some((ms) => nameProf.methodStems.includes(ms)))
     const primaryMatches =
+      isGenericMeatMatch ||
       (anchorCore && baseNameProf.coreStems[0] === anchorCore) ||
       (segProfile.coreStems.length > 0 &&
         segProfile.coreStems.every((cs) => allCandStems.has(cs)) &&
@@ -1027,7 +1055,7 @@ function collectFoodAlternatives(
         Boolean(anchorCore) &&
         (baseNameProf.coreStems[0] === anchorCore || (segProfile.coreStems.length > 0 && segProfile.coreStems.every((cs) => allCandStems.has(cs))))
       if (!startsWithAnchor || extraCores.length > 7) continue
-    } else {
+    } else if (!isGenericMeatMatch) {
       if (extraCores.length > 1) continue
       if (extraCores.length === 1 && !synonymCores.includes(anchorCore || '')) continue
     }
@@ -1310,10 +1338,23 @@ export function analyzeTextLocally(
       }
       const withOil = mentionsAddedOil(chunk)
       const hasSeparateSugar = subChunks.some((sub, idx) => idx > 0 && /сахар/i.test(sub))
-      const subHits = subChunks.map((sub, idx) => ({
-        sub,
-        ...findBestForChunk(sub, chunkStore, withOil, hasSeparateSugar && idx === 0),
-      }))
+      const firstMethod = analyzeWordsProfile(cleanSegmentWords(subChunks[0])).words.find((w) =>
+        METHOD_STEMS.has(stemRuWord(w)),
+      )
+      const subHits = subChunks.map((sub, idx) => {
+        const baseHit = findBestForChunk(sub, chunkStore, withOil, hasSeparateSugar && idx === 0)
+        if (idx > 0 && firstMethod) {
+          const subProf = analyzeWordsProfile(cleanSegmentWords(sub))
+          if (subProf.methodStems.length === 0) {
+            const withMethodQuery = `${sub} ${firstMethod}`
+            const methodHit = findBestForChunk(withMethodQuery, chunkStore, withOil, false)
+            if (methodHit.bestFood && methodHit.bestScore >= 135 && methodHit.bestCoverage >= 0.85 && methodHit.bestScore >= baseHit.bestScore) {
+              return { sub: withMethodQuery, ...methodHit }
+            }
+          }
+        }
+        return { sub, ...baseHit }
+      })
       const strongSubs = subHits.filter((h) => h.bestFood && h.bestScore >= 135 && h.bestCoverage >= 0.85)
       if (strongSubs.length === subChunks.length && strongSubs.length >= 2) {
         return strongSubs

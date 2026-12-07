@@ -688,8 +688,10 @@ function photoNutritionValues(value) {
   return { kcalPer100, proteinPer100, fatPer100, carbsPer100, fiberPer100: isAmount(fiberPer100, 100) ? fiberPer100 : 0 }
 }
 
-async function estimateAnalyzedPhotoItem(userState, item, catalogMatch) {
-  const profile = PHOTO_CATALOG_PROFILES.find(([pattern]) => pattern.test(normalizeRuText(item.name)))
+async function estimateAnalyzedItem(userState, item, catalogMatch, { hasImage }) {
+  const profile = hasImage
+    ? PHOTO_CATALOG_PROFILES.find(([pattern]) => pattern.test(normalizeRuText(item.name)))
+    : null
   const foods = profile ? (await getFoodsByIds(userState, profile[1])).filter((food) => photoNutritionValues(food)) : []
   const average = (key) => round1(foods.reduce((sum, food) => sum + (food[key] || 0), 0) / foods.length)
   const catalogValues = foods.length
@@ -700,18 +702,25 @@ async function estimateAnalyzedPhotoItem(userState, item, catalogMatch) {
         carbsPer100: average('carbsPer100'),
         fiberPer100: average('fiberPer100'),
       }
-    : photoNutritionValues(catalogMatch)
-  const nutrition = catalogValues || photoNutritionValues(item.photoEstimate)
+    : hasImage
+      ? photoNutritionValues(catalogMatch)
+      : null
+  const rawAssistantEstimate = photoNutritionValues(item.assistantEstimate || item.photoEstimate)
+  const nutrition = catalogValues || rawAssistantEstimate
   if (!nutrition) return null
   const reference = foods[0] || catalogMatch
   const estimateSource = catalogValues ? 'catalog' : 'assistant'
-  const portionNote = item.grams ? undefined : 'Вес порции предварительный. Укажите фактический вес, если он известен.'
+  const portionNote = item.grams
+    ? hasImage
+      ? undefined
+      : 'Приблизительный расчёт ассистента для блюда, которого нет в базе.'
+    : 'Вес порции предварительный. Укажите фактический вес, если он известен.'
   return analyzedPortion(
     {
       name: item.name,
       category: reference?.category || 'Готовые блюда',
       iconKey: reference?.iconKey || 'dish',
-      confidence: item.confidence,
+      confidence: hasImage ? item.confidence : Math.min(item.confidence ?? 0.85, 0.85),
       estimateSource,
       photoLocation: item.location,
       portionNeedsReview: !item.grams,
@@ -746,7 +755,7 @@ export async function groundAnalyzeResultWithCatalog(userState, result, opts = {
     const reason = item.needsIdentification ? 'identification' : !item.grams ? 'portion' : null
     const match = !reason || opts.hasImage ? await groundAnalyzedItemWithCatalog(userState, item, opts.hasImage) : null
     const food = reason ? null : match
-    const calculated = food || (opts.hasImage ? await estimateAnalyzedPhotoItem(userState, item, match) : null)
+    const calculated = food || await estimateAnalyzedItem(userState, item, match, { hasImage: Boolean(opts.hasImage) })
     if (calculated) {
       grounded.push(calculated)
     } else {
@@ -769,7 +778,9 @@ export async function groundAnalyzeResultWithCatalog(userState, result, opts = {
         ? 'Уточните название, способ приготовления или вес порции.'
         : 'Проверьте распознанные блюда и укажите вес порции.',
     summary: hasEstimates
-      ? 'КБЖУ и вес по фото приблизительны. Если нужно, поправьте вес или уточните продукт в его карточке.'
+      ? opts.hasImage
+        ? 'КБЖУ и вес по фото приблизительны. Если нужно, поправьте вес или уточните продукт в его карточке.'
+        : 'КБЖУ оценены ассистентом приблизительно — в базе нет точного совпадения. Проверьте вес или выберите продукт.'
       : 'КБЖУ на 100 г взяты из каталога или указанного справочника.',
     items,
     unresolvedItems,

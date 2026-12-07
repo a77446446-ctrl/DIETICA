@@ -673,3 +673,99 @@ test('Единый текстовый и голосовой поиск нахо�
   assert.equal(ayranMagnit.result.items[0].name, 'Айран (Сметанин)')
   assert.ok(Boolean(ayranMagnit.result.items[0].imageUrl))
 })
+
+test('Картошка жареная с мясом даёт картофель и жареное мясо, а редкие блюда оцениваются ассистентом', async () => {
+  const potatoMeat = await request('POST', '/api/foods/match-text', { text: 'картошка жареная с мясом' }, { cookie: userCookie })
+  assert.equal(potatoMeat.status, 200)
+  assert.equal(potatoMeat.result.allSegmentsMatched, true)
+  assert.deepEqual(
+    potatoMeat.result.items.map((item) => item.foodId),
+    ['grain-potato-fried', 'meat-generic-fried'],
+  )
+  assert.ok(potatoMeat.result.items.every((item) => !/блинчик/i.test(item.name)))
+  assert.ok(
+    potatoMeat.result.items[1].alternatives?.some((alt) => /Говядина жареная/i.test(alt.name)),
+    'Для жареного мяса должны предлагаться говядина и свинина в уточнении',
+  )
+
+  // Начинка другого блюда («Блинчики с мясом») не подменяет запрос про мясо
+  const saloFriedLocal = await request('POST', '/api/foods/match-text', { text: 'сало жареное' }, { cookie: userCookie })
+  assert.equal(saloFriedLocal.status, 200)
+  assert.equal(saloFriedLocal.result.allSegmentsMatched, false)
+
+  const potatoSaloLocal = await request('POST', '/api/foods/match-text', { text: 'картофель жареный на сале' }, { cookie: userCookie })
+  assert.equal(potatoSaloLocal.status, 200)
+  assert.equal(potatoSaloLocal.result.allSegmentsMatched, false)
+
+  const providerFetch = globalThis.fetch
+  let mode = 'salo'
+  globalThis.fetch = async (_url, opts) => {
+    const body = JSON.parse(opts.body)
+    assert.match(body.messages[0].content, /assistantEstimate/)
+    if (mode === 'salo') {
+      return completion(body.model, {
+        mealType: 'dinner',
+        needsClarification: false,
+        confidence: 0.9,
+        items: [
+          {
+            name: 'Сало жареное',
+            grams: 60,
+            confidence: 0.88,
+            assistantEstimate: { kcalPer100: 640, proteinPer100: 14, fatPer100: 65, carbsPer100: 0, fiberPer100: 0 },
+          },
+        ],
+      })
+    }
+    if (mode === 'potato-drop-salo') {
+      return completion(body.model, {
+        mealType: 'dinner',
+        needsClarification: false,
+        confidence: 0.9,
+        items: [{ name: 'Картофель жареный', grams: 200, confidence: 0.9 }],
+      })
+    }
+    return completion(body.model, {
+      mealType: 'dinner',
+      needsClarification: false,
+      confidence: 0.9,
+      items: [
+        {
+          name: 'Картофель жареный на сале',
+          grams: 220,
+          confidence: 0.88,
+          assistantEstimate: { kcalPer100: 245, proteinPer100: 3.1, fatPer100: 15.2, carbsPer100: 23.4, fiberPer100: 1.8 },
+        },
+      ],
+    })
+  }
+
+  try {
+    const saloAi = await request('POST', '/api/ai/analyze-food', { text: 'сало жареное' }, { cookie: userCookie })
+    assert.equal(saloAi.status, 200)
+    assert.equal(saloAi.result.needsClarification, false)
+    assert.equal(saloAi.result.items.length, 1)
+    assert.equal(saloAi.result.items[0].name, 'Сало жареное')
+    assert.equal(saloAi.result.items[0].estimateSource, 'assistant')
+    assert.equal(saloAi.result.items[0].kcal, 384)
+    assert.equal(canAutoLogFood(saloAi.result, undefined, 0.7), false)
+    assert.equal((await request('GET', '/api/foods/search?q=' + encodeURIComponent('Сало жареное'), undefined, { cookie: userCookie })).result.items.some((f) => f.name === 'Сало жареное'), false)
+
+    mode = 'potato-drop-salo'
+    const droppedSalo = await request('POST', '/api/ai/analyze-food', { text: 'картофель жареный на сале' }, { cookie: userCookie })
+    assert.equal(droppedSalo.status, 200)
+    assert.equal(droppedSalo.result.items.length, 0)
+    assert.equal(droppedSalo.result.needsClarification, true)
+
+    mode = 'potato-salo-estimate'
+    const potatoSaloAi = await request('POST', '/api/ai/analyze-food', { text: 'картофель жареный на сале' }, { cookie: userCookie })
+    assert.equal(potatoSaloAi.status, 200)
+    assert.equal(potatoSaloAi.result.needsClarification, false)
+    assert.equal(potatoSaloAi.result.items.length, 1)
+    assert.equal(potatoSaloAi.result.items[0].estimateSource, 'assistant')
+    assert.equal(potatoSaloAi.result.items[0].kcal, 539)
+    assert.equal(canAutoLogFood(potatoSaloAi.result, undefined, 0.7), false)
+  } finally {
+    globalThis.fetch = providerFetch
+  }
+})
