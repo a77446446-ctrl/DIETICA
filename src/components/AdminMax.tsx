@@ -65,11 +65,11 @@ export function AdminMaxSettings() {
         <h3 id="max-setup-title" className="section-title">Как подключить MAX</h3>
         <ol className="list-decimal space-y-2 pl-5 text-sm text-[var(--text-secondary)]">
           <li>В Coolify разверните DIETICA по HTTPS (в комплекте уже есть PostgreSQL с постоянным томом).</li>
-          <li>Задайте обязательные переменные среды, включая <code>SESSION_SECRET</code> (от 32 символов) и <code>SETUP_TOKEN</code> (от 24 символов). Переменную <code>DIETICA_MAX_MODE</code> пока оставьте равной 0.</li>
-          <li>Откройте сайт, пройдите первоначальную настройку первого администратора с помощью <code>SETUP_TOKEN</code>.</li>
+          <li>Задайте <code>SESSION_SECRET</code> от 32 символов и <code>SETUP_TOKEN</code> от 24 символов. Для входа через MAX используйте <code>DIETICA_MAX_MODE=1</code>.</li>
+          <li>Откройте <code>/admin</code> и при первой установке создайте администратора с помощью <code>SETUP_TOKEN</code>.</li>
           <li>В кабинете MAX для партнёров создайте бота и дождитесь выдачи токена. В настройках бота укажите HTTPS-адрес DIETICA и выберите кнопку «Открыть».</li>
           <li>Войдите в <code>/admin</code>, откройте «Настройки MAX», вставьте токен и нажмите «Проверить и сохранить».</li>
-          <li>В Coolify задайте <code>DIETICA_MAX_MODE=1</code> и перезапустите приложение. Откройте DIETICA через MAX под двумя аккаунтами и проверьте раздельное сохранение записей и статистику.</li>
+          <li>Откройте DIETICA через MAX под двумя аккаунтами и проверьте раздельное сохранение записей и статистику.</li>
         </ol>
         <div className="flex flex-wrap gap-4 text-sm">
           <a className="underline" href={maxGuide} target="_blank" rel="noreferrer">Документация MAX</a>

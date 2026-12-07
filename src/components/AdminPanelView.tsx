@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { Loader2 } from 'lucide-react'
 import type { AdminSettingsResponse } from '@/types'
-import { api } from '@/lib/api'
+import { api, SESSION_TIMEOUT_MS } from '@/lib/api'
 import { KaloriumIcon, type KaloriumIconName } from './KaloriumIcons'
 import { AdminFoodCatalog } from './AdminFoodCatalog'
 import { AdminMaxSettings, AdminMaxStatistics } from './AdminMax'
@@ -52,6 +52,8 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   onBackToApp,
 }) => {
   const [checkingSession, setCheckingSession] = useState(true)
+  const [sessionError, setSessionError] = useState('')
+  const [sessionAttempt, setSessionAttempt] = useState(0)
   const [adminInitialized, setAdminInitialized] = useState(true)
   const [authenticated, setAuthenticated] = useState(false)
   const [secureCookies, setSecureCookies] = useState(false)
@@ -117,25 +119,37 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   }
 
   useEffect(() => {
+    const controller = new AbortController()
+    const timer = window.setTimeout(() => controller.abort(new DOMException('Таймаут сессии', 'TimeoutError')), SESSION_TIMEOUT_MS)
+    let active = true
     const load = async () => {
       try {
-        const s = await api.getAdminSession()
+        const s = await api.getAdminSession(controller.signal)
+        const settings = s.authenticated ? await api.getAdminSettings(controller.signal) : null
+        if (!active) return
         setAdminInitialized(s.initialized)
         setIsDefaultPassword(s.isDefaultPassword)
         setSecureCookies(s.secureCookies)
-        if (s.authenticated) {
-          const settings = await api.getAdminSettings()
+        if (settings) {
           applyAdminData(settings)
           setAuthenticated(true)
         }
-      } catch {
-        // Если сервер недоступен, оставляем вход доступным для повторной попытки.
+      } catch (error) {
+        if (active) setSessionError(controller.signal.reason?.name === 'TimeoutError' && error instanceof Error
+          ? error.message
+          : 'Не удалось проверить сессию администратора. Повторите проверку.')
       } finally {
-        setCheckingSession(false)
+        window.clearTimeout(timer)
+        if (active) setCheckingSession(false)
       }
     }
     void load()
-  }, [])
+    return () => {
+      active = false
+      window.clearTimeout(timer)
+      controller.abort()
+    }
+  }, [sessionAttempt])
 
   const confirmAdminSession = async (settings: AdminSettingsResponse) => {
     const session = await api.getAdminSession()
@@ -268,6 +282,20 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
         <Loader2 className="w-5 h-5 animate-spin mr-2 text-[var(--accent-ink)]" />
         Проверка сессии администратора...
       </div>
+    )
+  }
+
+  if (sessionError) {
+    return (
+      <main className="admin-login bio-card glass space-y-3">
+        <h2 className="text-xl font-extrabold text-[var(--text-primary)]">Проверка сессии администратора</h2>
+        <p role="alert" className="text-sm text-[var(--text-secondary)]">{sessionError}</p>
+        <button type="button" className="pill-btn accent px-5 py-2.5" onClick={() => {
+          setSessionError('')
+          setCheckingSession(true)
+          setSessionAttempt((attempt) => attempt + 1)
+        }}>Повторить</button>
+      </main>
     )
   }
 

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type {
   AiPublicStatus,
   AnalyzedFoodDraft,
@@ -10,7 +10,7 @@ import type {
   MealType,
   UserProfile,
 } from '@/types'
-import { DEFAULT_MEAL_SCHEDULE, MEAL_LABELS, analyzeTextLocally, canAutoLogFood, guessMealBySchedule } from '@/lib/nutrition'
+import { DEFAULT_MEAL_SCHEDULE, MEAL_LABELS, analyzeTextLocally, canAutoLogFood, guessMealBySchedule, updateTeaSugarFromText } from '@/lib/nutrition'
 import { evaluateFoodAgainstHealth } from '@/lib/healthLabs'
 import { api } from '@/lib/api'
 import { FoodArt } from './FoodArt'
@@ -39,9 +39,47 @@ interface AiAssistantModalProps {
 }
 
 type HistoryTurn = { role: 'user' | 'assistant'; text?: string; imageBase64?: string }
+type FoodInputMode = 'camera' | 'voice'
+type FoodDraft = {
+  result: AnalyzeFoodResponse | null
+  items: AnalyzedFoodDraft[]
+  meal: MealType
+  mealChoice: 'auto' | MealType
+  history: HistoryTurn[]
+  savedIds: string[]
+  recorded: boolean
+  lastQuery: string
+  clarification: string
+}
 
 const IDLE_BARS = [9, 12, 16, 20, 24, 20, 16, 12, 9]
 const ESTIMATE_LABEL = { catalog: 'Оценка по каталогу', assistant: 'Оценка ассистента' } as const
+
+function AnalyzingBanner({ title, subtitle }: { title: string; subtitle: string }) {
+  return (
+    <div className="assistant-analyzing" role="status" aria-live="polite">
+      <div className="assistant-analyzing-orbit" aria-hidden="true">
+        <svg className="assistant-analyzing-trace" viewBox="0 0 42 42" fill="none">
+          <rect className="assistant-analyzing-track" x="1.5" y="1.5" width="39" height="39" rx="11" />
+          <rect
+            className="assistant-analyzing-runner"
+            x="1.5"
+            y="1.5"
+            width="39"
+            height="39"
+            rx="11"
+            pathLength={100}
+          />
+        </svg>
+        <KaloriumIcon name="pribory" className="w-[18px] h-[18px]" />
+      </div>
+      <div className="min-w-0 flex-1">
+        <div className="text-[13px] font-bold text-[var(--accent-ink)] leading-snug">{title}</div>
+        <div className="text-[11px] text-[var(--text-secondary)] mt-0.5 leading-snug">{subtitle}</div>
+      </div>
+    </div>
+  )
+}
 
 function compressImageDataUrl(source: HTMLVideoElement | HTMLImageElement, maxSide = 768): string {
   const w = source instanceof HTMLVideoElement ? source.videoWidth : source.naturalWidth
@@ -89,7 +127,11 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
 }) => {
   const schedule = mealSchedule || DEFAULT_MEAL_SCHEDULE
   const analysisEpoch = useRef(0)
+  const cameraEpoch = useRef(0)
   const dialogRef = useRef<HTMLDialogElement>(null)
+  const bodyRef = useRef<HTMLDivElement>(null)
+  const voiceInputRef = useRef<HTMLTextAreaElement>(null)
+  const draftsByMode = useRef<Partial<Record<FoodInputMode, FoodDraft>>>({})
 
   useEffect(() => {
     const dialog = dialogRef.current
@@ -99,6 +141,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
   }, [open])
   const [mode, setMode] = useState<'camera' | 'voice' | 'barcode'>(initialMode)
   const [textInput, setTextInput] = useState('')
+  const [photoCaption, setPhotoCaption] = useState('')
   const [clarifyInput, setClarifyInput] = useState('')
   const clarifyField = useRef<HTMLInputElement>(null)
   const [lastQueryText, setLastQueryText] = useState('')
@@ -117,6 +160,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
   const [soundActive, setSoundActive] = useState(false)
   const [hasLiveMeter, setHasLiveMeter] = useState(false)
   const [loading, setLoading] = useState(false)
+  const [clarifying, setClarifying] = useState(false)
   const [errorMsg, setErrorMsg] = useState('')
   const [savingDraft, setSavingDraft] = useState(false)
   const [saveError, setSaveError] = useState('')
@@ -259,8 +303,14 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
 
   useEffect(() => {
     analysisEpoch.current++
+    draftsByMode.current = {}
     setLoading(false)
+    setClarifying(false)
     setSaveError('')
+    setTextInput(initialQuery && open ? initialQuery : '')
+    setPhotoCaption('')
+    setClarifyInput('')
+    setLastQueryText('')
     if (!open) {
       stopCamera()
       stopListening(true)
@@ -270,9 +320,6 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
       setHistory([])
       setAutoSavedIds([])
       setManualSaved(false)
-      setTextInput('')
-      setClarifyInput('')
-      setLastQueryText('')
       setErrorMsg('')
       setBarcodeProduct(null)
       return
@@ -290,15 +337,20 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     setErrorMsg('')
 
     if (initialQuery) {
-      setTextInput(initialQuery)
-      void runAnalysis({ text: initialQuery })
+      void runAnalysis({ text: initialQuery, textSource: 'text' })
     } else if (autoStartVoice && initialMode === 'voice') {
       const timer = window.setTimeout(() => {
         startVoiceDictation('main')
       }, 120)
       return () => window.clearTimeout(timer)
     }
-  }, [open, initialMode, mealHint, initialQuery, autoStartVoice, aiStatus.autoLog])
+  }, [open, initialMode, mealHint, initialQuery, autoStartVoice])
+
+  useLayoutEffect(() => {
+    if (mainListening && voiceInputRef.current) {
+      voiceInputRef.current.scrollTop = voiceInputRef.current.scrollHeight
+    }
+  }, [textInput, mainListening])
 
   useEffect(() => {
     return () => {
@@ -309,7 +361,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
   }, [])
 
   useEffect(() => {
-    if (open && (mode === 'barcode' || (mode === 'camera' && aiStatus.configured)) && !capturedImage) {
+    if (open && (mode === 'barcode' || (mode === 'camera' && aiStatus.configured && !capturedImage))) {
       void startCamera()
     } else {
       stopCamera()
@@ -318,6 +370,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
   }, [open, mode, facingMode, capturedImage, aiStatus.configured])
 
   const stopCamera = () => {
+    cameraEpoch.current++
     if (streamRef.current) {
       for (const track of streamRef.current.getTracks()) {
         track.stop()
@@ -337,19 +390,25 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
       setCameraError('Камера недоступна в этом окне — выберите фото из файла или телефона.')
       return
     }
+    stopCamera()
+    const request = cameraEpoch.current
     try {
-      stopCamera()
       const stream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode, width: { ideal: 1280 }, height: { ideal: 960 } },
         audio: false,
       })
+      if (request !== cameraEpoch.current) {
+        for (const track of stream.getTracks()) track.stop()
+        return
+      }
       streamRef.current = stream
       if (videoRef.current) {
         videoRef.current.srcObject = stream
         await videoRef.current.play()
       }
-      setCameraActive(true)
+      if (request === cameraEpoch.current) setCameraActive(true)
     } catch {
+      if (request !== cameraEpoch.current) return
       setCameraError('Не удалось открыть живую камеру (можно нажать «Выбрать фото» — на телефоне это тоже открывает камеру).')
     }
   }
@@ -365,7 +424,9 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     clearVoiceSilenceTimer()
     voiceAbortRef.current = abort
     try {
-      recognitionRef.current?.stop()
+      const recognition = recognitionRef.current
+      if (abort) recognitionRef.current = null
+      recognition?.stop()
     } catch {
       // ignore
     }
@@ -408,10 +469,11 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
 
     let latestTranscript = ''
     rec.onresult = (event: any) => {
+      if (recognitionRef.current !== rec) return
       speechBurstUntilRef.current = Date.now() + 550
       setSoundActive(true)
-      // После каждого слова даём паузу 4.5 секунды на раздумье, прежде чем завершить диктовку
-      scheduleSilenceStop(4500)
+      // Завершаем диктовку через две секунды после последнего результата распознавания.
+      scheduleSilenceStop(2000)
       let nextFinal = ''
       let lastPiece = ''
       let interim = ''
@@ -440,18 +502,21 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
       }
     }
     rec.onerror = () => {
+      if (recognitionRef.current !== rec) return
       clearVoiceSilenceTimer()
       setListeningTarget(null)
       stopAudioMeter()
     }
     rec.onend = () => {
+      if (recognitionRef.current !== rec) return
+      recognitionRef.current = null
       clearVoiceSilenceTimer()
       setListeningTarget(null)
       stopAudioMeter()
       if (voiceAbortRef.current) return
       const spoken = latestTranscript.trim()
       if (spoken && target === 'main') {
-        void runAnalysis({ text: spoken, image: mode === 'camera' ? capturedImage || undefined : undefined })
+        void runAnalysis({ text: spoken })
       } else if (spoken && target === 'clarify') {
         void handleClarifySubmit(spoken)
       }
@@ -506,10 +571,11 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     image?: string
     isClarification?: boolean
     forceAi?: boolean
+    textSource?: 'text' | 'voice'
   }) => {
     if (saving) return
     const queryText = (opts.text || '').trim()
-    const imageToSend = opts.image ?? (mode === 'camera' ? capturedImage || undefined : undefined)
+    const imageToSend = opts.image
     if (!queryText && !imageToSend) {
       setErrorMsg('Сделайте фото или скажите/напишите, что вы съели.')
       return
@@ -519,11 +585,11 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     const explicitMeal = mealChoice !== 'auto' ? mealChoice : mealHint
     const currentNow = new Date()
     const localMinutes = currentNow.getHours() * 60 + currentNow.getMinutes()
-    const sourceKind: DiaryEntry['source'] = imageToSend ? 'camera' : mode === 'voice' ? 'voice' : 'text'
+    const sourceKind: DiaryEntry['source'] = imageToSend ? 'camera' : opts.textSource ?? (mode === 'voice' ? 'voice' : 'text')
 
     const continueAi = opts.isClarification && result && aiStatus.configured
     const useAi = Boolean(opts.forceAi || continueAi || (aiStatus.configured && imageToSend))
-    if (queryText && (!opts.isClarification || !useAi)) {
+    if (!opts.isClarification || !useAi) {
       setLastQueryText(queryText)
     }
 
@@ -627,20 +693,19 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
         opts.isClarification && hasFriedInDrafts && !hasMethodInQuery && strippedAdd.length >= 3
           ? [`${strippedAdd} жареная`, strippedAdd]
           : [queryText]
-      for (const candidateQuery of candidates) {
+      const matchCatalog = async (candidateQuery: string) => {
         try {
-          const hit = await api.matchTextCatalog(candidateQuery, explicitMeal)
-          if (hit.allSegmentsMatched && hit.items.length > 0) return hit
+          return await api.matchTextCatalog(candidateQuery, explicitMeal)
         } catch {
-          const hit = analyzeTextLocally(candidateQuery, allFoods, explicitMeal, schedule)
-          if (hit.allSegmentsMatched && hit.items.length > 0) return hit
+          return analyzeTextLocally(candidateQuery, allFoods, explicitMeal, schedule)
         }
       }
-      try {
-        return await api.matchTextCatalog(queryText, explicitMeal)
-      } catch {
-        return analyzeTextLocally(queryText, allFoods, explicitMeal, schedule)
+      for (const candidateQuery of candidates) {
+        if (candidateQuery === queryText) continue
+        const hit = await matchCatalog(candidateQuery)
+        if (hit.allSegmentsMatched && hit.items.length > 0) return hit
       }
+      return matchCatalog(queryText)
     }
 
     const mergeClarifyIntoDrafts = (localRes: AnalyzeFoodResponse): AnalyzeFoodResponse => {
@@ -669,16 +734,24 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
       }
     }
 
-    const sameDraft = opts.isClarification || opts.forceAi || (!imageToSend && queryText === lastQueryText)
+    const sameDraft = opts.isClarification || opts.forceAi || Boolean(result && (
+      imageToSend ? imageToSend === capturedImage : queryText === lastQueryText
+    ))
+    const isRefining = Boolean((opts.isClarification || opts.forceAi) && result)
     const previousIds = sameDraft ? autoSavedIds : []
     if (!sameDraft) setAutoSavedIds([])
+    setClarifying(isRefining)
     setLoading(true)
     setErrorMsg('')
     setSaveError('')
     setManualSaved(false)
 
     try {
-      let response: AnalyzeFoodResponse | null = trySwapAlternativeFromText()
+      const sugar = opts.isClarification ? allFoods.find((food) => food.id === 'des-sugar') : undefined
+      const sugarUpdated = sugar ? updateTeaSugarFromText(queryText, baseDrafts, sugar) : undefined
+      let response: AnalyzeFoodResponse | null = sugarUpdated && result
+        ? { ...result, mealType: chosenMeal, items: sugarUpdated, summary: 'Количество сахара обновлено.' }
+        : trySwapAlternativeFromText()
 
       const requestAssistantAnalysis = () =>
         api.analyzeFood({
@@ -705,6 +778,9 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
         try {
           response = await requestAssistantAnalysis()
         } catch (aiErr) {
+          if (opts.forceAi && !opts.isClarification && !imageToSend && result && queryText === lastQueryText) {
+            throw aiErr
+          }
           if (queryText) {
             const localRes = await resolveLocalClarify()
             const resolvedLocal = mergeClarifyIntoDrafts(localRes)
@@ -737,13 +813,14 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
         } else if (queryText && aiStatus.configured && !response.allSegmentsMatched) {
           try {
             response = await requestAssistantAnalysis()
-          } catch {
+          } catch (aiErr) {
+            const reason = aiErr instanceof Error ? aiErr.message : 'Ассистент сейчас недоступен.'
             response = {
               ...response,
               needsClarification: true,
-              clarificationQuestion: response.allSegmentsMatched
-                ? 'Ассистент временно недоступен. Проверьте блюда и порции, подобранные по базе, перед сохранением.'
-                : 'Ассистент сейчас недоступен, а в базе не нашлось точного совпадения. Уточните состав и вес или выберите блюдо вручную.',
+              clarificationQuestion: response.items.length > 0
+                ? `${reason} Найденные в каталоге продукты доступны для проверки.`
+                : reason,
             }
           }
         }
@@ -783,7 +860,10 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
         : rawMsg || 'Не удалось выполнить разбор'
       setErrorMsg(friendlyMsg)
     } finally {
-      if (epoch === analysisEpoch.current) setLoading(false)
+      if (epoch === analysisEpoch.current) {
+        setLoading(false)
+        setClarifying(false)
+      }
     }
   }
 
@@ -798,6 +878,11 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     })
   }
 
+  const submitVoiceText = () => {
+    if (mainListening) stopListening(true)
+    void runAnalysis({ text: textInput })
+  }
+
   const clarifyProduct = (name: string, location?: string) => {
     setClarifyInput(`${name}${location ? ` (${location})` : ''} — `)
     clarifyField.current?.focus()
@@ -809,18 +894,22 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     if (!dataUrl) return
     setCapturedImage(dataUrl)
     stopCamera()
-    void runAnalysis({ image: dataUrl, text: textInput.trim() || undefined })
+    void runAnalysis({ image: dataUrl, text: photoCaption })
   }
 
   const handleFilePicked = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]
+    const file = e.currentTarget.files?.[0]
     if (!file) return
+    e.currentTarget.value = ''
+    const request = ++analysisEpoch.current
     try {
       const dataUrl = await fileToCompressedDataUrl(file)
+      if (request !== analysisEpoch.current) return
       setCapturedImage(dataUrl)
       stopCamera()
-      void runAnalysis({ image: dataUrl, text: textInput.trim() || undefined })
+      void runAnalysis({ image: dataUrl, text: photoCaption })
     } catch (err) {
+      if (request !== analysisEpoch.current) return
       setErrorMsg(err instanceof Error ? err.message : 'Не удалось загрузить фото')
     }
   }
@@ -946,6 +1035,8 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
         return {
           ...item,
           grams,
+          portionNeedsReview: false,
+          portionNote: `${grams} г указано вручную`,
           kcal: Math.round(item.kcalPer100 * f),
           protein: Math.round(item.proteinPer100 * f * 10) / 10,
           fat: Math.round(item.fatPer100 * f * 10) / 10,
@@ -988,7 +1079,6 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
         fat: Math.round(alt.fatPer100 * f * 10) / 10,
         carbs: Math.round(alt.carbsPer100 * f * 10) / 10,
         fiber: Math.round(alt.fiberPer100 * f * 10) / 10,
-        portionNote: item.portionNeedsReview ? 'Проверьте вес порции.' : undefined,
       }
     })
 
@@ -1014,14 +1104,14 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
           name: item.name,
           category: item.category,
           iconKey: item.iconKey,
-          imageDataUrl: item.imageUrl || capturedImage,
+          imageDataUrl: item.imageUrl || (mode === 'camera' ? capturedImage : null),
           grams: item.grams,
           kcalPer100: item.kcalPer100,
           proteinPer100: item.proteinPer100,
           fatPer100: item.fatPer100,
           carbsPer100: item.carbsPer100,
           fiberPer100: item.fiberPer100,
-          source: capturedImage ? 'camera' : mode === 'voice' ? 'voice' : 'text',
+          source: mode === 'camera' && capturedImage ? 'camera' : mode === 'voice' ? 'voice' : 'text',
           confidence: item.confidence,
           note: item.estimateSource
             ? [ESTIMATE_LABEL[item.estimateSource], item.portionNote].filter(Boolean).join('. ')
@@ -1086,10 +1176,14 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     }
   }
 
-  const resetAll = () => {
+  const resetPhoto = () => {
     analysisEpoch.current++
     setLoading(false)
+    setClarifying(false)
     setCapturedImage(null)
+    setPhotoCaption('')
+    setLastQueryText('')
+    setClarifyInput('')
     setResult(null)
     setDraftItems([])
     setHistory([])
@@ -1104,29 +1198,66 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     if (nextMode === mode) return
     analysisEpoch.current++
     setLoading(false)
+    setClarifying(false)
     if (listening) stopListening(true)
+    if (mode !== 'barcode') {
+      draftsByMode.current[mode] = {
+        result, items: draftItems, meal: chosenMeal, mealChoice, history, savedIds: autoSavedIds,
+        recorded: manualSaved, lastQuery: lastQueryText, clarification: clarifyInput,
+      }
+    }
+    const draft = nextMode === 'barcode' ? undefined : draftsByMode.current[nextMode]
     setMode(nextMode)
     setErrorMsg('')
     setSaveError('')
     setBarcodeProduct(null)
     setBarcodeSaved(false)
-    if (nextMode !== 'camera') {
-      setCapturedImage(null)
-    }
-    setResult(null)
-    setDraftItems([])
-    setHistory([])
-    setAutoSavedIds([])
-    setManualSaved(false)
+    setResult(draft?.result ?? null)
+    setDraftItems(draft?.items ?? [])
+    setHistory(draft?.history ?? [])
+    setAutoSavedIds(draft?.savedIds ?? [])
+    setManualSaved(draft?.recorded ?? false)
+    if (draft) setMealChoice(draft.mealChoice)
+    setChosenMeal(draft?.meal ?? (mealChoice === 'auto' ? guessMealBySchedule(schedule) : mealChoice))
+    setLastQueryText(draft?.lastQuery ?? '')
+    setClarifyInput(draft?.clarification ?? '')
+    bodyRef.current?.scrollTo(0, 0)
   }
 
   const autoNowMeal = guessMealBySchedule(schedule)
   const isBarcode = mode === 'barcode'
-  const isPhoto = Boolean(capturedImage)
-  const showDiaryAction = !loading && (isBarcode ? Boolean(barcodeProduct) : draftItems.length > 0)
+  const isPhoto = mode === 'camera' && Boolean(capturedImage)
+  const otherDraftMode = (['voice', 'camera'] as const).find((key) => {
+    const draft = draftsByMode.current[key]
+    return key !== mode && Boolean(draft && draft.items.length > 0 && !draft.recorded)
+  })
+  const isRefiningLoading = loading && clarifying && Boolean(result)
+  const showRefiningResult = Boolean(result && (!loading || clarifying))
+  const needsPortionReview = draftItems.some(
+    (it) =>
+      it.portionNeedsReview ||
+      Boolean(it.estimateSource) ||
+      Boolean(it.portionNote && /≈|проверьте|предварительн|способ не указан|уточните|ориентир|стандартная порция|оценка порции/i.test(it.portionNote)),
+  )
+  const showUnresolved = Boolean(result?.needsClarification && (!draftItems.length || result.unresolvedItems?.length))
+  const canRetryAnalysis = Boolean(lastQueryText || isPhoto)
+  const retryAnalysis = () => void runAnalysis({
+    text: isPhoto ? photoCaption : lastQueryText,
+    image: isPhoto ? capturedImage ?? undefined : undefined,
+    forceAi: aiStatus.configured && !isPhoto,
+  })
+  const showDiaryAction = isBarcode
+    ? !loading && Boolean(barcodeProduct)
+    : (!loading || clarifying) && draftItems.length > 0
   const recorded = isBarcode ? barcodeSaved : manualSaved
   const recordVerb = !isBarcode && autoSavedIds.length ? 'Обновить' : 'Записать'
-  const diaryAction = saving ? 'Записываем…' : recorded ? 'Готово' : `${recordVerb} в «${MEAL_LABELS[chosenMeal]}»`
+  const diaryAction = saving
+    ? 'Записываем…'
+    : isRefiningLoading
+      ? 'Обновляем расчёт…'
+      : recorded
+        ? otherDraftMode ? 'К черновику' : 'Готово'
+        : `${recordVerb} в «${MEAL_LABELS[chosenMeal]}»`
   const changeChosenMeal = (meal: MealType) => {
     if (meal !== chosenMeal) setManualSaved(false)
     setChosenMeal(meal)
@@ -1165,8 +1296,8 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
         </div>
 
         {/* Тело модалки */}
-        <div className="assistant-body" inert={saving}>
-          <div className="assistant-controls" role="group" aria-label="Настройки записи">
+        <div ref={bodyRef} className="assistant-body" inert={saving}>
+          <div className={`assistant-controls ${loading ? 'assistant-locked' : ''}`} role="group" aria-label="Настройки записи" inert={loading}>
             <div className="assistant-modes" role="group" aria-label="Способ добавления">
               <button
                 type="button"
@@ -1237,9 +1368,20 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
             </div>
           </div>
 
+          {otherDraftMode && (
+            <button
+              type="button"
+              className="assistant-clarify-trigger justify-self-start"
+              disabled={loading}
+              onClick={() => switchMode(otherDraftMode)}
+            >
+              {otherDraftMode === 'voice' ? 'К текстовому черновику' : 'К черновику с фото'}
+            </button>
+          )}
+
           {/* РЕЖИМ КАМЕРА / ФОТО */}
           {mode === 'camera' && (
-            <div className="space-y-3">
+            <div className={`space-y-3 ${loading ? 'assistant-locked' : ''}`} inert={loading}>
               {!aiStatus.configured ? (
                 <>
                   <div className="scan-stage p-6 text-center space-y-3">
@@ -1266,28 +1408,6 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                     </div>
                   </div>
 
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      name="kalorium-camera-fallback-query"
-                      autoComplete="off"
-                      value={textInput}
-                      onChange={(e) => setTextInput(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') void runAnalysis({ text: textInput })
-                      }}
-                      placeholder="Быстрый ввод из базы: например, «куриные сердечки 200 г»"
-                      className="bio-input flex-1 text-sm"
-                    />
-                    <button
-                      type="button"
-                      disabled={loading || !textInput.trim()}
-                      onClick={() => void runAnalysis({ text: textInput })}
-                      className="pill-btn accent flex-none px-4"
-                    >
-                      Найти в базе
-                    </button>
-                  </div>
                 </>
               ) : (
                 <>
@@ -1347,7 +1467,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                       />
                       <button
                         type="button"
-                        onClick={resetAll}
+                        onClick={resetPhoto}
                         className="absolute top-3 right-3 px-3 py-1.5 rounded-xl bg-black/70 border border-white/15 text-white text-xs font-semibold flex items-center gap-1.5 hover:bg-black/85 transition z-20"
                       >
                         <KaloriumIcon name="obnovit" className="w-3.5 h-3.5" />
@@ -1369,9 +1489,10 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                     <input
                       type="text"
                       name="kalorium-photo-caption"
+                      aria-label="Подпись к фото"
                       autoComplete="off"
-                      value={textInput}
-                      onChange={(e) => setTextInput(e.target.value)}
+                      value={photoCaption}
+                      onChange={(e) => setPhotoCaption(e.target.value)}
                       placeholder="Подпись к фото (необязательно), например: «это домашний борщ, ~300 г»"
                       className="bio-input flex-1 text-sm"
                     />
@@ -1379,7 +1500,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                       <button
                         type="button"
                         disabled={loading}
-                        onClick={() => void runAnalysis({ image: capturedImage, text: textInput })}
+                        onClick={() => void runAnalysis({ image: capturedImage, text: photoCaption })}
                         className="pill-btn accent flex-none px-5"
                       >
                     Разобрать
@@ -1393,7 +1514,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
 
           {/* РЕЖИМ ГОЛОС И ТЕКСТ С ЖИВОЙ ЗВУКОВОЙ ВОЛНОЙ */}
           {mode === 'voice' && (
-            <div className="space-y-3">
+            <div className={`space-y-3 ${loading ? 'assistant-locked' : ''}`} inert={loading}>
               <div
                 className="assistant-voice-stage text-center rounded-2xl border transition-colors"
                 style={{
@@ -1443,33 +1564,18 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                   ))}
                 </div>
 
-                <div className="text-sm font-bold text-[var(--text-primary)]">
-                  {mainListening
-                    ? soundActive
-                      ? 'Слышу вас — распознаю речь...'
-                      : 'Слушаю... Начните говорить'
-                    : !secureContextOk
-                      ? 'Для микрофона нужен HTTPS — введите блюдо текстом ниже'
-                      : speechSupported
-                        ? 'Нажмите микрофон и продиктуйте блюдо'
-                        : 'Голос не поддерживается в этом браузере — введите текстом ниже'}
-                </div>
-
-                {mainListening && (
-                  <div className="mt-1.5 inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-[var(--input-bg)] border border-[var(--glass-border)]">
-                    <span
-                      className="dot"
-                      style={{
-                        background: soundActive ? 'var(--accent-1)' : 'var(--c-fat)',
-                        boxShadow: soundActive ? '0 0 8px var(--accent-1)' : 'none',
-                      }}
-                    />
-                    <span className="text-[var(--text-secondary)]">
-                      {soundActive
-                        ? 'Слушаю... Пауза до 4–5 сек. не прерывает запись'
-                        : 'Ожидаю звук с микрофона'}
-                    </span>
-                  </div>
+                {!loading && (
+                  mainListening ? (
+                    <span className="sr-only" role="status">Микрофон включён</span>
+                  ) : (
+                    <div className="text-sm font-bold text-[var(--text-primary)]">
+                      {!secureContextOk
+                        ? 'Для микрофона нужен HTTPS — введите блюдо текстом ниже'
+                        : speechSupported
+                          ? 'Нажмите микрофон и продиктуйте блюдо'
+                          : 'Голос не поддерживается в этом браузере — введите текстом ниже'}
+                    </div>
+                  )
                 )}
 
                 <p className="text-xs text-[var(--text-muted)] max-w-md mx-auto mt-1.5">
@@ -1479,48 +1585,51 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
 
               <div className="assistant-voice-entry">
                 <textarea
+                  ref={voiceInputRef}
                   rows={2}
                   name="kalorium-voice-text-input"
+                  aria-label="Текст или диктовка"
                   autoComplete="off"
                   value={textInput}
                   onChange={(e) => setTextInput(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.shiftKey) {
+                    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                       e.preventDefault()
-                      void runAnalysis({ text: textInput })
+                      submitVoiceText()
                     }
                   }}
                   placeholder="Напишите или продиктуйте блюдо и примерный вес..."
-                  className="bio-input min-w-0 text-sm"
+                  className="bio-input min-w-0"
                 />
                 <button
                   type="button"
-                  disabled={loading}
-                  onClick={() => void runAnalysis({ text: textInput })}
-                  className="pill-btn accent flex-none px-5"
+                  disabled={loading || !textInput.trim()}
+                  onClick={submitVoiceText}
+                  className="pill-btn accent assistant-voice-submit"
                 >
                   Разобрать
                 </button>
               </div>
 
               <div className="flex flex-wrap gap-1.5">
-                {[
-                  'На завтрак 2 варёных яйца, овсянка на молоке 250 г и капучино',
-                  'На обед гречка 200 г, куриная грудка гриль 150 г и огурец',
-                  'Творог 5% 180 г и банан на перекус',
-                ].map((sample) => (
-                  <button
-                    key={sample}
-                    type="button"
-                    onClick={() => {
-                      setTextInput(sample)
-                      void runAnalysis({ text: sample })
-                    }}
-                    className="chip assistant-example"
-                  >
-                    {sample}
-                  </button>
-                ))}
+                  {[
+                    'На завтрак 2 варёных яйца, овсянка на молоке 250 г и капучино',
+                    'На обед гречка 200 г, куриная грудка гриль 150 г и огурец',
+                    'Творог 5% 180 г и банан на перекус',
+                  ].map((sample) => (
+                    <button
+                      key={sample}
+                      type="button"
+                      onClick={() => {
+                        if (mainListening) stopListening(true)
+                        setTextInput(sample)
+                        void runAnalysis({ text: sample })
+                      }}
+                      className="chip assistant-example"
+                    >
+                      {sample}
+                    </button>
+                  ))}
               </div>
             </div>
           )}
@@ -1760,67 +1869,50 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
             </div>
           )}
 
-          {/* Загрузка */}
-          {loading && (
-            <div className="assistant-analyzing" role="status" aria-live="polite">
-              <div className="assistant-analyzing-orbit" aria-hidden="true">
-                <svg className="assistant-analyzing-trace" viewBox="0 0 42 42" fill="none">
-                  <rect
-                    className="assistant-analyzing-track"
-                    x="1.5"
-                    y="1.5"
-                    width="39"
-                    height="39"
-                    rx="11"
-                  />
-                  <rect
-                    className="assistant-analyzing-runner"
-                    x="1.5"
-                    y="1.5"
-                    width="39"
-                    height="39"
-                    rx="11"
-                    pathLength={100}
-                  />
-                </svg>
-                <KaloriumIcon name="pribory" className="w-[18px] h-[18px]" />
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="text-[13px] font-bold text-[var(--accent-ink)] leading-snug">
-                  Идёт анализ блюда…
-                </div>
-                <div className="text-[11px] text-[var(--text-secondary)] mt-0.5 leading-snug">
-                  {mode === 'camera'
-                    ? 'Изучаем блюдо на фото, оцениваем порцию и считаем КБЖУ'
-                    : mode === 'barcode'
-                      ? 'Ищем товар по штрихкоду и проверяем состав'
-                      : 'Подбираем точный состав, вес порции и расчёт КБЖУ'}
-                </div>
-              </div>
-            </div>
+          {/* Загрузка при первичном анализе */}
+          {loading && !isRefiningLoading && (
+            <AnalyzingBanner
+              title="Идёт анализ блюда…"
+              subtitle={
+                mode === 'camera'
+                  ? 'Изучаем блюдо на фото, оцениваем порцию и считаем КБЖУ'
+                  : mode === 'barcode'
+                    ? 'Ищем товар по штрихкоду и проверяем состав'
+                    : 'Подбираем точный состав, вес порции и расчёт КБЖУ'
+              }
+            />
           )}
 
           {!loading && errorMsg && (
             <div className="rounded-2xl p-3 text-xs border border-[var(--c-danger)]/40 bg-[var(--c-danger)]/10 text-[var(--c-danger)] font-medium">
-              {errorMsg}
+              <p>{errorMsg}</p>
+              {canRetryAnalysis && mode !== 'barcode' && (
+                <button type="button" className="assistant-clarify-trigger mt-2" onClick={retryAnalysis}>
+                  Проверить ещё раз
+                </button>
+              )}
             </div>
           )}
 
           {/* Результат распознавания */}
-          {!loading && result && (
-            <section className="assistant-result" aria-label="Результат распознавания">
+          {showRefiningResult && result && (
+            <section
+              className={`assistant-result ${isRefiningLoading ? 'is-updating' : ''}`}
+              aria-label="Результат распознавания"
+            >
+              <div className="assistant-result-locked" inert={isRefiningLoading} aria-busy={isRefiningLoading}>
               {manualSaved && autoSavedIds.length > 0 && (
                 <button type="button" className="assistant-undo-record" onClick={() => void undoDraftRecord()}>
                   Отменить запись
                 </button>
               )}
-              {result.needsClarification && result.clarificationQuestion && (!isPhoto || !draftItems.length || Boolean(result.unresolvedItems?.length)) && (
+              {showUnresolved && (
                 <div className="rounded-xl p-3 border border-amber-500/35 bg-amber-500/10 text-xs text-[var(--text-secondary)] space-y-1">
                   <div className="font-bold flex items-center gap-1.5 text-[var(--c-fat)]">
                     <KaloriumIcon name="utochnit" className="interface-icon-warning w-4 h-4" />
                     {isPhoto ? 'Позиции без расчёта' : 'Нужно небольшое уточнение'}
                   </div>
-                  <p>{result.clarificationQuestion}</p>
+                  {!errorMsg && <p>{result.clarificationQuestion}</p>}
                   {Boolean(result.unresolvedItems?.length) && (
                     <ul className="space-y-2 pt-1" aria-label="Продукты, которые нужно уточнить">
                       {result.unresolvedItems?.map(({ name, location, reason }, index) => (
@@ -1841,35 +1933,38 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                       ))}
                     </ul>
                   )}
+                  {canRetryAnalysis && !errorMsg && (
+                    <button type="button" className="assistant-clarify-trigger mt-2" onClick={retryAnalysis}>
+                      {result.isLocalFallback && aiStatus.configured && !isPhoto ? 'Уточнить с ассистентом' : 'Проверить ещё раз'}
+                    </button>
+                  )}
+                </div>
+              )}
+              {draftItems.length > 0 && (needsPortionReview || (result.needsClarification && !showUnresolved)) && (
+                <div className="rounded-xl p-3 border border-amber-500/35 bg-amber-500/10 text-xs text-[var(--text-secondary)] space-y-1">
+                  <div className="font-bold flex items-center gap-1.5 text-[var(--c-fat)]">
+                    <KaloriumIcon name="utochnit" className="interface-icon-warning w-4 h-4" />
+                    Проверьте продукты и вес порций
+                  </div>
+                  {result.needsClarification && !showUnresolved && canRetryAnalysis && !errorMsg && (
+                    <button type="button" className="assistant-clarify-trigger mt-2" onClick={retryAnalysis}>
+                      Проверить ещё раз
+                    </button>
+                  )}
                 </div>
               )}
 
               <LabAdvice advice={describedFoodAdvice} />
 
-              {((!isPhoto && result.summary && !result.needsClarification) ||
-                (result.isLocalFallback && result.needsClarification && lastQueryText)) && (
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  {!isPhoto && result.summary && !result.needsClarification && (
-                    <p className="text-xs text-[var(--text-secondary)]">{result.summary}</p>
-                  )}
-                  {result.isLocalFallback && result.needsClarification && lastQueryText && (
-                      <button
-                        type="button"
-                        disabled={loading}
-                        onClick={() => void runAnalysis({ text: lastQueryText, forceAi: true })}
-                        className="assistant-clarify-trigger shrink-0"
-                      >
-                        <KaloriumIcon name="kalorium" className="w-3.5 h-3.5 shrink-0" />
-                        <span>Уточнить с ассистентом</span>
-                      </button>
-                  )}
-                </div>
-              )}
-
               {draftItems.length > 0 && (
                 <div className="space-y-2.5">
                   <div className="assistant-result-heading">
-                    <h4>Распознанные продукты</h4>
+                    <div className="flex items-center gap-2 min-w-0">
+                      <h4>Распознанные продукты</h4>
+                      {isRefiningLoading && (
+                        <span className="assistant-updating-pill">Обновляем…</span>
+                      )}
+                    </div>
                     <select
                       aria-label="Приём пищи для распознанных продуктов"
                       value={chosenMeal}
@@ -1908,7 +2003,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                                 </span>
                               )}
                             </div>
-                            {item.portionNote && !item.portionNote.startsWith('Стандартная порция') && (
+                            {item.portionNote && (
                               <div className="text-[11px] text-[var(--text-secondary)] mt-0.5 leading-snug break-words">
                                 {item.portionNote}
                               </div>
@@ -2079,10 +2174,18 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                     onClick={() => void handleClarifySubmit()}
                     className="pill-btn assistant-clarify-submit"
                   >
-                    Уточнить
+                    {isRefiningLoading ? 'Уточняем…' : 'Уточнить'}
                   </button>
                 </div>
               </div>
+              </div>
+
+              {isRefiningLoading && (
+                <AnalyzingBanner
+                  title="Уточняем состав и вес…"
+                  subtitle="Пересчитываем КБЖУ — текущие блюда пока закреплены для просмотра"
+                />
+              )}
 
             </section>
           )}
@@ -2100,9 +2203,10 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
               <button
                 type="button"
                 className="pill-btn accent assistant-record"
-                disabled={saving}
+                disabled={saving || loading}
                 onClick={() => {
-                  if (recorded) onClose()
+                  if (recorded && otherDraftMode) switchMode(otherDraftMode)
+                  else if (recorded) onClose()
                   else if (isBarcode) void saveBarcodeToDiary()
                   else void handleSaveManualOrUpdated()
                 }}

@@ -1,7 +1,15 @@
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { getCACertificates } from 'node:tls'
+import { Pool } from 'undici'
 import { getPool, withTransaction } from './pg.mjs'
 
 export const maxMode = process.env.DIETICA_MAX_MODE === '1'
+const maxApiOrigin = 'https://platform-api2.max.ru'
+// Дополнительные сертификаты Минцифры используются только в соединениях с MAX.
+const maxApiPool = new Pool(maxApiOrigin, {
+  connect: { ca: [...getCACertificates('default'), readFileSync(new URL('./max-ca.pem', import.meta.url), 'utf8')] },
+})
 const launchTtl = 5 * 60
 const moscowCalendar = new Intl.DateTimeFormat('en', {
   timeZone: 'Europe/Moscow',
@@ -37,20 +45,43 @@ export function readMaxToken(settings) {
 }
 
 export async function inspectMaxBot(token) {
-  const response = await fetch('https://platform-api2.max.ru/me', {
-    headers: { Authorization: token },
-    redirect: 'error',
-    signal: AbortSignal.timeout(7000),
-  })
+  const signal = AbortSignal.timeout(7000)
+  let response
+  let data
+  try {
+    response = await fetch(`${maxApiOrigin}/me`, {
+      headers: { Authorization: token },
+      dispatcher: maxApiPool,
+      redirect: 'error',
+      signal,
+    })
+    if (response.ok) data = await response.json()
+  } catch (error) {
+    const code = error?.cause?.code
+    if (signal.aborted || error?.name === 'TimeoutError' || code === 'UND_ERR_CONNECT_TIMEOUT' || code === 'ETIMEDOUT') {
+      throw new Error('MAX не ответил за 7 секунд. Проверьте исходящее HTTPS-подключение контейнера app.')
+    }
+    if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') {
+      throw new Error('MAX недоступен. Контейнер app не смог разрешить platform-api2.max.ru через DNS.')
+    }
+    if (['UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'UNABLE_TO_GET_ISSUER_CERT', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+      'SELF_SIGNED_CERT_IN_CHAIN', 'DEPTH_ZERO_SELF_SIGNED_CERT'].includes(code)) {
+      throw new Error('MAX недоступен. Node.js не доверяет цепочке TLS. Проверьте сертификаты Минцифры в server/max-ca.pem.')
+    }
+    if (code === 'CERT_HAS_EXPIRED' || code === 'CERT_NOT_YET_VALID' || code === 'ERR_TLS_CERT_ALTNAME_INVALID') {
+      throw new Error('MAX недоступен. Проверьте срок действия, домен сертификата TLS и время сервера.')
+    }
+    if (error instanceof SyntaxError) throw new Error('MAX вернул ответ в неожиданном формате')
+    throw new Error('MAX недоступен. Проверьте исходящее подключение контейнера app к platform-api2.max.ru:443.')
+  }
   if (!response.ok) {
     throw new Error(
-      response.status === 401 || response.status === 403
+      response.status === 401
         ? 'MAX отклонил токен бота'
         : `MAX вернул код ${response.status}`,
     )
   }
-  const data = await response.json()
-  const username = String(data.username || '')
+  const username = String(data?.username || '')
   if (!/^[A-Za-z0-9_]{2,64}$/.test(username)) throw new Error('MAX не вернул имя бота для ссылки')
   return { username, name: String(data.first_name || username).slice(0, 140) }
 }

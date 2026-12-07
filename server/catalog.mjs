@@ -4,6 +4,8 @@ import {
   analyzeTextLocally,
   extractStoreMention,
   getFoodTextSegments,
+  getMentionedFoodPortion,
+  getSugarSpoonPortion,
   guessMealBySchedule,
   matchesPhotoFoodName,
   parseMilkPhrase,
@@ -664,7 +666,55 @@ function analyzedPortion(item, grams) {
   }
 }
 
-async function groundAnalyzedItemWithCatalog(userState, aiItem, hasImage) {
+const sugarFood = BUILTIN_FOODS.find(({ id }) => id === 'des-sugar')
+
+const EGG_COUNT_WORDS = {
+  одно: 1, одного: 1,
+  два: 2, две: 2, двух: 2,
+  три: 3, трех: 3, трёх: 3,
+  четыре: 4, четырех: 4, четырёх: 4,
+  пять: 5, пяти: 5,
+  шесть: 6, шести: 6,
+}
+
+function extractEggsCountFromText(sourceText) {
+  if (!sourceText) return 0
+  const m = normalizeRuText(sourceText).match(
+    /(?:^|\s)(?:из\s+)?(\d+|одного|одно|два|две|двух|три|трех|четыре|четырех|пять|пяти|шесть|шести)\s+(?:курин\S*\s+)?(?:яйц[оа]?|яиц)(?=\s|$)/i,
+  )
+  if (!m) return 0
+  const raw = m[1]
+  const qty = EGG_COUNT_WORDS[raw] ?? Number(raw)
+  return Number.isInteger(qty) && qty >= 1 && qty <= 12 ? qty : 0
+}
+
+function buildDetailedPortionNote(ref, aiItem, targetGrams, sourceText) {
+  if (ref.foodId === 'des-sugar' && sugarFood) {
+    const portion = getSugarSpoonPortion(sourceText, sugarFood)
+    if (portion?.grams === targetGrams) return portion.note
+    if (hasExplicitWeightInText(sourceText, targetGrams)) return `${targetGrams} г из текста`
+  }
+
+  if (ref.foodId === 'dish-fried-eggs' || ref.foodId === 'dish-omlet') {
+    const eggs = extractEggsCountFromText(sourceText)
+    if (eggs > 0) {
+      const eggsLabel = eggs === 1 ? '1 яйца' : `${eggs} яиц`
+      return `Порция из ${eggsLabel} (≈ ${Math.round(targetGrams / eggs)} г / яйцо)`
+    }
+  }
+
+  if (aiItem.portionNote && !/^проверьте вес(?: порции)?[.!]?$/i.test(aiItem.portionNote)) return aiItem.portionNote
+
+  const normSource = normalizeRuText(sourceText || '')
+  if (aiItem.grams && normSource && new RegExp(`(?:^|\\s)${targetGrams}\\s*(?:г|гр|грамм\\S*|мл)(?=\\s|$)`, 'i').test(normSource)) {
+    return `${targetGrams} г из текста`
+  }
+
+  if (!aiItem.grams && ref.portionNote) return ref.portionNote
+  return `Оценка порции (≈ ${targetGrams} г)`
+}
+
+async function groundAnalyzedItemWithCatalog(userState, aiItem, hasImage, sourceText = '') {
   if (!aiItem?.name) return null
   const matched = await matchTextWithFullCatalog(userState, aiItem.name, undefined, true)
   const catalogNameMatches = (name) =>
@@ -676,6 +726,10 @@ async function groundAnalyzedItemWithCatalog(userState, aiItem, hasImage) {
     catalogNameMatches(matched.items[0].name)
   ) {
     const ref = matched.items[0]
+    const [food] = !hasImage && sourceText ? await getFoodsByIds(userState, [ref.foodId]) : []
+    const sourcePortion = food && getMentionedFoodPortion(sourceText, food, aiItem.grams)
+    if (!hasImage && !aiItem.grams && !sourcePortion) return null
+    const targetGrams = sourcePortion?.grams || aiItem.grams || ref.grams
     return [
       analyzedPortion(
         {
@@ -683,11 +737,11 @@ async function groundAnalyzedItemWithCatalog(userState, aiItem, hasImage) {
           alternatives: hasImage ? ref.alternatives?.filter((option) => catalogNameMatches(option.name)) : ref.alternatives,
           confidence: Math.min(aiItem.confidence ?? ref.confidence, ref.confidence),
           photoLocation: aiItem.location || aiItem.photoLocation,
-          portionNeedsReview: !aiItem.grams,
-          portionNote: aiItem.grams ? 'Проверьте вес порции.' : 'Указан обычный вес порции. Проверьте его.',
+          portionNeedsReview: !aiItem.grams || !hasExplicitWeightInText(sourceText, targetGrams),
+          portionNote: sourcePortion?.note || buildDetailedPortionNote(ref, aiItem, targetGrams, sourceText),
           groundedFromCatalog: true,
         },
-        aiItem.grams || ref.grams,
+        targetGrams,
       ),
     ]
   }
@@ -710,12 +764,9 @@ async function groundAnalyzedItemWithCatalog(userState, aiItem, hasImage) {
           confidence: Math.min(aiItem.confidence ?? ref.confidence, ref.confidence),
           photoLocation: aiItem.location || aiItem.photoLocation,
           portionNeedsReview: idx === 0 && !aiItem.grams ? true : ref.portionNeedsReview,
-          portionNote:
-            hasDrinkAndSweetener && idx === 1
-              ? ref.portionNote || 'Уточните количество сахара.'
-              : hasDrinkAndSweetener && idx === 0 && aiItem.grams
-                ? 'Проверьте объём напитка.'
-                : ref.portionNote,
+          portionNote: hasDrinkAndSweetener && idx === 0 && aiItem.grams
+            ? `Вес напитка (${targetGrams} г) · проверьте вес`
+            : ref.portionNote,
           groundedFromCatalog: true,
         },
         targetGrams,
@@ -723,6 +774,11 @@ async function groundAnalyzedItemWithCatalog(userState, aiItem, hasImage) {
     })
   }
   return null
+}
+
+function hasExplicitWeightInText(sourceText, grams) {
+  if (!sourceText || !grams) return false
+  return new RegExp(`(?:^|\\s)${grams}\\s*(?:г|гр|грамм\\S*|мл)(?=\\s|$)`, 'i').test(normalizeRuText(sourceText))
 }
 
 // Для общих названий берём средние по сопоставимым позициям каталога.
@@ -755,7 +811,7 @@ function photoNutritionValues(value) {
   return { kcalPer100, proteinPer100, fatPer100, carbsPer100, fiberPer100: isAmount(fiberPer100, 100) ? fiberPer100 : 0 }
 }
 
-async function estimateAnalyzedItem(userState, item, catalogMatch, { hasImage }) {
+async function estimateAnalyzedItem(userState, item, catalogMatch, { hasImage, sourceText }) {
   const profile = hasImage
     ? PHOTO_CATALOG_PROFILES.find(([pattern]) => pattern.test(normalizeRuText(item.name)))
     : null
@@ -777,10 +833,13 @@ async function estimateAnalyzedItem(userState, item, catalogMatch, { hasImage })
   if (!nutrition) return null
   const reference = foods[0] || catalogMatch
   const estimateSource = catalogValues ? 'catalog' : 'assistant'
-  const portionNote = item.grams
-    ? hasImage
-      ? undefined
-      : 'Приблизительный расчёт ассистента для блюда, которого нет в базе.'
+  const sourcePortion = !hasImage && sourceText && getMentionedFoodPortion(sourceText, {
+    name: item.name, defaultGrams: item.grams || 100, portions: [],
+  }, item.grams)
+  const grams = sourcePortion?.grams || item.grams
+  const describedPortion = sourcePortion?.note || item.portionNote
+  const portionNote = grams
+    ? describedPortion || (hasImage ? undefined : `Оценка порции (≈ ${grams} г)`)
     : 'Вес порции предварительный. Укажите фактический вес, если он известен.'
   return analyzedPortion(
     {
@@ -794,7 +853,7 @@ async function estimateAnalyzedItem(userState, item, catalogMatch, { hasImage })
       portionNote,
       ...nutrition,
     },
-    item.grams || reference?.defaultGrams || reference?.grams || 100,
+    grams || reference?.defaultGrams || reference?.grams || 100,
   )
 }
 
@@ -818,14 +877,17 @@ export async function groundAnalyzeResultWithCatalog(userState, result, opts = {
 
   const grounded = []
   const unresolvedItems = []
+  const text = String(opts.text || '').trim()
   for (const item of result.items) {
     const reason = item.needsIdentification ? 'identification' : !item.grams ? 'portion' : null
-    const matches = !reason || opts.hasImage ? await groundAnalyzedItemWithCatalog(userState, item, opts.hasImage) : null
-    if (!reason && matches && matches.length > 0) {
+    const matches = !item.needsIdentification || opts.hasImage
+      ? await groundAnalyzedItemWithCatalog(userState, item, opts.hasImage, text)
+      : null
+    if (matches?.length && (!reason || !opts.hasImage && reason === 'portion')) {
       grounded.push(...matches)
     } else {
       const singleMatch = matches?.[0] || null
-      const calculated = await estimateAnalyzedItem(userState, item, singleMatch, { hasImage: Boolean(opts.hasImage) })
+      const calculated = await estimateAnalyzedItem(userState, item, singleMatch, { hasImage: Boolean(opts.hasImage), sourceText: text })
       if (calculated) {
         grounded.push(calculated)
       } else {
@@ -833,7 +895,6 @@ export async function groundAnalyzeResultWithCatalog(userState, result, opts = {
       }
     }
   }
-  const text = String(opts.text || '').trim()
   const captionMismatch = Boolean(text && !preservesFoodTraits(text, grounded.map((item) => item.name)))
   const items = captionMismatch && !opts.hasImage ? [] : grounded
   const missing = items.length === 0 || unresolvedItems.length > 0
@@ -847,7 +908,7 @@ export async function groundAnalyzeResultWithCatalog(userState, result, opts = {
       ? 'Уточните позиции ниже. В расчёт входят продукты, для которых удалось подобрать КБЖУ и вес.'
       : missing || captionMismatch
         ? 'Уточните название, способ приготовления или вес порции.'
-        : 'Проверьте распознанные блюда и укажите вес порции.',
+        : 'Проверьте правильность указанных продуктов и вес порций.',
     summary: hasEstimates
       ? opts.hasImage
         ? 'КБЖУ и вес по фото приблизительны. Если нужно, поправьте вес или уточните продукт в его карточке.'

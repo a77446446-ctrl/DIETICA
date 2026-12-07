@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { Loader2 } from 'lucide-react'
 import type { AppState, AuthSessionState, DiaryEntry, FoodItem, MealType, UserProfile } from '@/types'
 import { BUILTIN_FOODS } from '@/data/foods'
-import { api } from '@/lib/api'
+import { api, SESSION_TIMEOUT_MS } from '@/lib/api'
 import { getMaxLaunchData } from '@/lib/max'
 import { calculateDailyTargets, getTodayIso, shiftIsoDate, summarizeEntries } from '@/lib/nutrition'
 import { DiaryView } from '@/components/DiaryView'
@@ -67,7 +67,7 @@ export function App() {
   const [authBusy, setAuthBusy] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
-  const [maxGate, setMaxGate] = useState<{ launchUrl: string | null; message: string } | null>(null)
+  const [maxGate, setMaxGate] = useState<{ launchUrl: string | null; message: string; retry?: boolean } | null>(null)
   const [tab, setTab] = useState<ActiveTab>(() => (isAdminEntryUrl() ? 'admin' : 'diary'))
   const [selectedDate, setSelectedDate] = useState(getTodayIso())
   const [reviewRequest, setReviewRequest] = useState<{ date: string; at: Date } | null>(null)
@@ -112,9 +112,11 @@ export function App() {
   }, [theme])
 
   const loadState = useCallback(async () => {
+    setLoading(true)
+    const signal = AbortSignal.timeout(SESSION_TIMEOUT_MS)
     let launchConfig: Awaited<ReturnType<typeof api.getMaxLaunchConfig>> | undefined
     try {
-      const session = await api.getAuthSession()
+      const session = await api.getAuthSession(signal)
       setAuthSession(session)
 
       if (!session.adminInitialized) {
@@ -137,7 +139,7 @@ export function App() {
           })
           return
         }
-        await api.openMaxSession(initData)
+        await api.openMaxSession(initData, signal)
       } else if (!session.authenticated) {
         setState(null)
         setMaxGate(null)
@@ -145,7 +147,7 @@ export function App() {
         return
       }
 
-      const data = await api.getState()
+      const data = await api.getState(signal)
       setState(data)
       setMaxGate(null)
       setError('')
@@ -153,7 +155,7 @@ export function App() {
       const message = err instanceof Error ? err.message : 'Не удалось подключиться к серверу приложения'
       if (launchConfig?.enabled) {
         setState(null)
-        setMaxGate({ launchUrl: launchConfig.launchUrl, message })
+        setMaxGate({ launchUrl: launchConfig.launchUrl, message, retry: signal.aborted })
       } else {
         setError(message)
       }
@@ -194,9 +196,10 @@ export function App() {
     await loadState()
   }
 
+  const isAdminTab = tab === 'admin'
   useEffect(() => {
-    void loadState()
-  }, [loadState])
+    if (!isAdminTab) void loadState()
+  }, [isAdminTab, loadState])
 
   const allFoods = useMemo<FoodItem[]>(() => {
     if (!state) return BUILTIN_FOODS
@@ -545,11 +548,13 @@ export function App() {
           <div className="glass bio-card max-w-md w-full space-y-3">
             <div className="text-base font-bold">{maxGate ? 'Личный дневник DIETICA' : 'Сервер приложения недоступен'}</div>
             <p className="text-sm text-[var(--text-secondary)]">{maxGate?.message || error}</p>
-            {maxGate?.launchUrl ? (
+            {maxGate?.launchUrl && (
               <a className="pill-btn accent px-5 py-2.5" href={maxGate.launchUrl}>Открыть в MAX</a>
-            ) : (
+            )}
+            {(!maxGate?.launchUrl || maxGate.retry) && (
               <button type="button" onClick={() => void loadState()} className="pill-btn accent px-5 py-2.5">Повторить</button>
             )}
+            {maxGate && <a className="block text-xs underline text-[var(--text-muted)]" href="/admin">Администрирование</a>}
           </div>
         </div>
       </>

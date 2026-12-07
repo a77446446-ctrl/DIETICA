@@ -3,6 +3,7 @@ import { fitsMealBudget, getMealBudget, summarizeEntries } from '../src/lib/nutr
 
 const COMPLETION_TIMEOUT_MS = 95000
 const FIRST_ATTEMPT_MS = 58000
+const VISION_FALLBACK_RESERVE_MS = 20000
 
 const PREFERRED_VISION_MODELS = [
   'gemini-3.8-flash',
@@ -648,10 +649,17 @@ export async function callPositionChatCompletion({
 
   let lastError = null
   const deadline = Date.now() + COMPLETION_TIMEOUT_MS
-  for (const candidateModel of fallbackCandidates) {
+  for (const [attempt, candidateModel] of fallbackCandidates.entries()) {
     const remaining = deadline - Date.now()
     if (remaining <= 0) break
-    const signal = AbortSignal.timeout(candidateModel === primaryModel ? Math.min(remaining, FIRST_ATTEMPT_MS) : remaining)
+    const remainingModels = fallbackCandidates.length - attempt - 1
+    // При разборе фото оставляем часть общего лимита каждой резервной модели.
+    const reserve = kind === 'vision' && remainingModels > 0
+      ? remainingModels * Math.min(VISION_FALLBACK_RESERVE_MS, Math.floor(remaining / (remainingModels + 1)))
+      : 0
+    const timeoutMs = Math.min(remaining - reserve, attempt === 0 ? FIRST_ATTEMPT_MS : remaining)
+    const signal = AbortSignal.timeout(timeoutMs)
+    const startedAt = Date.now()
     try {
       return await singleChatRequest({
         baseUrl,
@@ -662,8 +670,12 @@ export async function callPositionChatCompletion({
       })
     } catch (err) {
       const msg = String(err?.message || '')
-      if (signal.aborted || err.name === 'TimeoutError' || err.name === 'AbortError' || /aborted|timeout/i.test(msg)) {
-        lastError = Object.assign(new Error('PositionAPI не ответил вовремя.'), { statusCode: 504, isTimeout: true })
+      if (err.statusCode === 504 || signal.aborted || err.name === 'TimeoutError' || err.name === 'AbortError' || /aborted|timeout/i.test(msg)) {
+        lastError = Object.assign(new Error('PositionAPI не ответил вовремя.'), {
+          statusCode: 504,
+          isTimeout: true,
+          latencyMs: err.latencyMs ?? Date.now() - startedAt,
+        })
         continue
       }
       lastError = err
@@ -736,7 +748,7 @@ export async function analyzeFoodWithPositionApi(db, payload, catalogHints = [])
         .join('; ')
     : ''
   const currentItemsBlock = currentListSummary
-    ? `\nТекущий актуальный состав у пользователя: ${currentListSummary}.\nПользователь прислал уточнение или добавку именно к этим блюдам: сохрани существующие позиции и их вес, обнови только то, что просит пользователь (если уточнили вид продукта, например «свинина» или «говядина» для «Мясо жареное», замени его на «Свинина жареная» / «Говядина жареная» с тем же способом приготовления и весом) и/или добавь к этому составу новые компоненты (например «с картошкой» → добавь «Картофель жареный» из базы).`
+    ? `\nТекущий актуальный состав у пользователя: ${currentListSummary}.\nПользователь прислал уточнение или добавку именно к этим блюдам: сохрани существующие позиции и их вес, обнови только то, что просит пользователь (если уточнили вид продукта, например «свинина» или «говядина» для «Мясо жареное», замени его на «Свинина жареная» / «Говядина жареная» с тем же способом приготовления и весом; если уточнили количество в ложках или штуках, например «в чай добавил 3 ложки сахара», обнови вес этой позиции до указанного — 1 ч. ложка сахара = 5 г, 1 ст. ложка = 15 г; если явно сказано «ещё N ...» или «+N г», прибавь к текущему весу) и/или добавь к этому составу новые компоненты (например «с картошкой» → добавь «Картофель жареный» из базы).`
     : ''
   const photoInstructions = hasImage ? `
 Просмотри всю фотографию, включая края. Сначала учти основные продукты, затем гарниры и напитки.
@@ -753,11 +765,13 @@ export async function analyzeFoodWithPositionApi(db, payload, catalogHints = [])
   const systemPrompt = `Ты распознаёшь блюда по фото и описанию для дневника питания «Диетика».
 Сервер сначала ищет точные КБЖУ в каталоге и справочнике. Если блюда или такого способа приготовления нет в подсказках каталога, ты можешь разделить сложное домашнее блюдо на отдельные продукты каталога с весом ИЛИ вернуть само блюдо с приблизительной оценкой КБЖУ на 100 г.
 
-Верни валидный JSON с полями mealType (breakfast, lunch, dinner или snack), needsClarification (boolean), confidence (число от 0 до 1) и items (массив объектов с полями name на русском, grams, confidence и необязательным assistantEstimate).
+Верни валидный JSON с полями mealType (breakfast, lunch, dinner или snack), needsClarification (boolean), confidence (число от 0 до 1) и items (массив объектов с полями name на русском, grams, confidence, кратким пояснением порции portionNote (например, «3 кусочка (≈ 15 г / кусок, итого 45 г)», «4 яйца (≈ 50 г / яйцо)», «3 ч. ложки (по 5 г, итого 15 г)», «100 г из описания») и необязательным assistantEstimate).
 Если в подсказках каталога нет точного совпадения по составу и способу приготовления (например «сало жареное» или «картофель жареный на сале»), укажи в позиции объект assistantEstimate с числовыми полями kcalPer100, proteinPer100, fatPer100, carbsPer100 и необязательным fiberPer100 (для готовой съедобной части на 100 г).
 
 Используй указанный пользователем приём пищи или вариант "${fallbackMeal}" по умолчанию.
 Используй вес из описания. Если указан объём, количество или только название/фото, оцени стандартный вес порции.
+Для сладкого чая или кофе всегда возвращай напиток без сахара («Чай чёрный / зелёный без сахара» и т.п.) и «Сахар-песок» отдельными позициями (1 ч. ложка = 5 г), не объединяя их в оценку ассистента.
+Сохраняй названное количество и единицу у каждого продукта. В portionNote укажи количество, вес одной единицы и суммарный вес, когда вес можно оценить. Указанный пользователем суммарный вес имеет приоритет. Для поштучного продукта, названного в единственном числе без количества, оцени одну единицу и укажи её вес. Для тоста в тостере считай обычный кусочек за 22 г. Пиши короткое описание порции с числом и граммами.
 Сохраняй названное блюдо, вид мяса, часть продукта, способ приготовления и существенные добавки. Если способ неизвестен, используй нейтральное название.
 Если видна этикетка, используй название и бренд с упаковки.
 Перечисли все основные блюда и компоненты. Учитывай последние уточнения пользователя о составе и весе.
@@ -836,6 +850,7 @@ export async function analyzeFoodWithPositionApi(db, payload, catalogHints = [])
       confidence: roundNumber(item.confidence ?? parsed.confidence, 2, 1),
       needsIdentification: item.needsIdentification === true,
       location: typeof item.location === 'string' ? item.location.trim().slice(0, 80) : undefined,
+      portionNote: typeof item.portionNote === 'string' ? item.portionNote.trim().slice(0, 120) : undefined,
       photoEstimate: hasImage ? item.photoEstimate : undefined,
       assistantEstimate: item.assistantEstimate,
     }]

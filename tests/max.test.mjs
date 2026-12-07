@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { createHmac } from 'node:crypto'
 import { Readable } from 'node:stream'
 import { test } from 'node:test'
+import { Pool } from 'undici'
 import { createMockPgPool } from './helpers/mock-pg.mjs'
 
 const botToken = 'token-for-mocked-max'
@@ -54,18 +55,49 @@ test('MAX защищает дневники, хранит их раздельн�
   }, basic)
   assert.equal(setup.status, 201)
   const admin = { ...basic, cookie: setup.headers['Set-Cookie'].split(';')[0] }
+  const sessionBeforeBot = await request('GET', '/api/auth/session')
+  assert.equal(sessionBeforeBot.output.adminInitialized, true)
+  assert.equal(sessionBeforeBot.output.maxMode, true)
+  assert.equal(sessionBeforeBot.output.launchUrl, null)
+  assert.equal((await request('POST', '/api/auth/register', { username: 'test-max', password: 'TestPassword123' })).status, 401)
+  assert.equal((await request('GET', '/api/admin/session', undefined, admin)).output.authenticated, true)
 
   t.mock.method(globalThis, 'fetch', async (url, opts) => {
     assert.equal(url, 'https://platform-api2.max.ru/me')
+    assert.ok(opts.dispatcher instanceof Pool)
+    assert.equal(opts.redirect, 'error')
+    if (opts.headers.Authorization === 'test-tls-failure') {
+      throw new TypeError('fetch failed', { cause: { code: 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY' } })
+    }
+    if (opts.headers.Authorization === 'test-dns-failure') {
+      throw new TypeError('fetch failed', { cause: { code: 'ENOTFOUND' } })
+    }
+    if (opts.headers.Authorization === 'test-max-timeout') {
+      throw new DOMException('Timed out', 'TimeoutError')
+    }
     return opts.headers.Authorization === botToken
       ? Response.json({ username: 'DieticaTestBot', first_name: 'DIETICA' })
       : Response.json({}, { status: 401 })
   })
+  for (const [token, expected] of [
+    ['test-tls-failure', /сертификаты Минцифры/],
+    ['test-dns-failure', /через DNS/],
+    ['test-max-timeout', /не ответил за 7 секунд/],
+  ]) {
+    const failed = await request('PUT', '/api/admin/max', { token }, admin)
+    assert.equal(failed.status, 502)
+    assert.match(failed.output.error, expected)
+    assert.equal(failed.output.error.includes(token), false)
+  }
+  assert.equal((await request('GET', '/api/admin/max', undefined, admin)).output.configured, false)
   const saved = await request('PUT', '/api/admin/max', { token: botToken }, admin)
   assert.equal(saved.status, 200)
   assert.deepEqual(saved.output.launchUrl, 'https://max.ru/DieticaTestBot?startapp')
+  assert.equal((await request('GET', '/api/auth/session')).output.launchUrl, saved.output.launchUrl)
   assert.equal(JSON.stringify(saved.output).includes(botToken), false)
-  assert.equal((await request('PUT', '/api/admin/max', { token: 'invalid-test-token' }, admin)).status, 502)
+  const rejected = await request('PUT', '/api/admin/max', { token: 'invalid-test-token' }, admin)
+  assert.equal(rejected.status, 502)
+  assert.equal(rejected.output.error, 'MAX отклонил токен бота')
   assert.equal((await request('PUT', '/api/admin/max', { token: '' }, admin)).status, 200)
 
   const firstId = '9007199254740992'

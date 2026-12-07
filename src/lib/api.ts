@@ -16,6 +16,7 @@ import type {
 
 let maxAccessToken = ''
 let lastMaxLaunch = ''
+export const SESSION_TIMEOUT_MS = 8000
 
 try {
   localStorage.removeItem('nutri_admin_token_v1')
@@ -30,8 +31,17 @@ async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
     ...((options.headers as Record<string, string>) || {}),
   }
 
-  const res = await fetch(url, { ...options, headers, credentials: 'include' })
-  const text = await res.text()
+  let res: Response
+  let text: string
+  try {
+    res = await fetch(url, { ...options, headers, credentials: 'include' })
+    text = await res.text()
+  } catch (error) {
+    if (options.signal?.aborted && options.signal.reason?.name === 'TimeoutError') {
+      throw new Error('Сервер не ответил за 8 секунд. Повторите попытку.')
+    }
+    throw error
+  }
   let data: any = {}
   try {
     data = text ? JSON.parse(text) : {}
@@ -52,7 +62,7 @@ async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
-  getAuthSession: () => request<AuthSessionState>('/api/auth/session'),
+  getAuthSession: (signal?: AbortSignal) => request<AuthSessionState>('/api/auth/session', { signal, cache: 'no-store' }),
   registerUser: (payload: { username: string; password: string; displayName?: string }) =>
     request<{ ok: boolean; user: { id: string; username: string; displayName: string } }>('/api/auth/register', {
       method: 'POST',
@@ -64,13 +74,13 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   logoutUser: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
-  getState: () => request<AppState>('/api/state'),
+  getState: (signal?: AbortSignal) => request<AppState>('/api/state', { signal }),
   getMaxLaunchConfig: () => request<{ enabled: boolean; launchUrl: string | null }>('/api/max/config'),
-  async openMaxSession(initData: string) {
+  async openMaxSession(initData: string, signal?: AbortSignal) {
     if (maxAccessToken && initData === lastMaxLaunch) return
     maxAccessToken = ''
     const { token } = await request<{ token: string }>('/api/max/session', {
-      method: 'POST', body: JSON.stringify({ initData }),
+      method: 'POST', body: JSON.stringify({ initData }), signal,
     })
     maxAccessToken = token
     lastMaxLaunch = initData
@@ -242,9 +252,9 @@ export const api = {
   }),
   getAdminMaxStatistics: (days: number, signal?: AbortSignal) =>
     request<MaxStatistics>(`/api/admin/max/stats?days=${days}`, { signal }),
-  getAdminSession: () =>
+  getAdminSession: (signal = AbortSignal.timeout(SESSION_TIMEOUT_MS)) =>
     request<{ initialized: boolean; authenticated: boolean; isDefaultPassword: boolean; secureCookies: boolean }>(
-      '/api/admin/session', { cache: 'no-store' },
+      '/api/admin/session', { cache: 'no-store', signal },
     ),
 
   adminSetup: (setupToken: string, password: string) =>
@@ -257,11 +267,12 @@ export const api = {
     request<AdminSettingsResponse & { ok: boolean }>('/api/admin/login', {
       method: 'POST',
       body: JSON.stringify({ password }),
+      signal: AbortSignal.timeout(SESSION_TIMEOUT_MS),
     }),
 
   adminLogout: () => request<{ ok: boolean }>('/api/admin/logout', { method: 'POST' }),
 
-  getAdminSettings: () => request<AdminSettingsResponse>('/api/admin/settings'),
+  getAdminSettings: (signal?: AbortSignal) => request<AdminSettingsResponse>('/api/admin/settings', { signal }),
 
   saveAdminSettings: (payload: Record<string, unknown>) =>
     request<AdminSettingsResponse>('/api/admin/settings', {

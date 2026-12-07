@@ -10,6 +10,7 @@ import {
   calculateDailyTargets,
   canAutoLogFood,
   summarizeEntries,
+  updateTeaSugarFromText,
 } from '../src/lib/nutrition.ts'
 import { createMockPgPool } from './helpers/mock-pg.mjs'
 
@@ -610,6 +611,43 @@ test('Анализ фото сверяет КБЖУ с эталонной баз
   assert.deepEqual(third.result.items, second.result.items)
 })
 
+test('Тайм-аут анализа фото оставляет время резервным моделям и сохраняет причину ошибки HTTP 504', async (t) => {
+  const { callPositionChatCompletion } = await import('../server/positionapi.mjs')
+  const models = ['gpt-5.4-mini', 'gemini-3.8-flash', 'gemini-3.7-flash']
+  const request = {
+    aiConfig: { apiKey: 'test-key', baseUrl: 'https://test-provider.invalid/v1' },
+    availableModels: models,
+    model: models[0],
+    kind: 'vision',
+    messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'data:image/jpeg;base64,AAAA' } }] }],
+  }
+  const budgets = []
+  const calls = []
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  t.mock.method(AbortSignal, 'timeout', (ms) => {
+    budgets.push(ms)
+    return new AbortController().signal
+  })
+  const fetchMock = t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
+    const sent = JSON.parse(body)
+    calls.push(sent.model)
+    assert.deepEqual(sent.messages, request.messages)
+    if (calls.length < models.length) {
+      now += budgets.at(-1)
+      throw new DOMException('Тестовый тайм-аут модели', 'TimeoutError')
+    }
+    return completion(sent.model, { items: [] })
+  })
+
+  assert.equal((await callPositionChatCompletion(request)).model, models.at(-1))
+  assert.deepEqual(calls, models)
+  assert.deepEqual(budgets, [55000, 20000, 20000])
+
+  fetchMock.mock.mockImplementation(async () => new Response(null, { status: 504 }))
+  await assert.rejects(callPositionChatCompletion(request), { statusCode: 504, isTimeout: true })
+})
+
 test('Фото считает все группы рыбы и гарниры, сохраняя исходные названия для оценок', async () => {
   const providerFetch = globalThis.fetch
   globalThis.fetch = async (_url, opts) => {
@@ -877,6 +915,81 @@ test('Картошка жареная с мясом даёт картофель 
   }
 })
 
+test('Диктовка сохраняет количества у нужных продуктов и находит разговорные формы в каталоге', async () => {
+  const dinnerPhrases = [
+    'на ужин был жареная мясо Два кусочка хлеба и сладкий чай с тремя ложками сахара',
+    'у меня сегодня был ужин жареное мясо два кусочка хлеба сладкий чай с 3 ложками сахара',
+  ]
+  for (const text of dinnerPhrases) {
+    const { status, result } = await request('POST', '/api/foods/match-text', { text }, { cookie: userCookie })
+    assert.equal(status, 200)
+    assert.equal(result.mealType, 'dinner', text)
+    assert.equal(result.allSegmentsMatched, true, text)
+    assert.equal(result.items.length, 4)
+    const [meat, bread, tea, sugar] = result.items
+    assert.deepEqual([meat.foodId, meat.grams], ['meat-generic-fried', 150])
+    assert.match(bread.name, /^Хлеб/i)
+    assert.match(bread.portionNote, /^2 кусочка/)
+    assert.deepEqual([tea.foodId, tea.name, tea.grams], ['drink-tea', 'Чай чёрный без сахара', 250])
+    assert.deepEqual([sugar.foodId, sugar.grams], ['des-sugar', 15])
+  }
+
+  const cases = [
+    ['я съел два жареных яйца', 'dish-fried-eggs', 125],
+    ['пожарил два яйца', 'dish-fried-eggs', 125],
+    ['наелся яйца жареные два', 'dish-fried-eggs', 125],
+    ['два яйца всмятку', 'dairy-egg-boiled', 110],
+    ['съел два варёных яйца', 'dairy-egg-boiled', 110],
+    ['жарено два кусочка мяса', 'meat-generic-fried', 80],
+  ]
+  for (const [text, foodId, grams] of cases) {
+    const result = analyzeTextLocally(text, BUILTIN_FOODS)
+    assert.equal(result.allSegmentsMatched, true, text)
+    assert.deepEqual(result.items.map((item) => [item.foodId, item.grams]), [[foodId, grams]], text)
+  }
+  for (const [text, note, grams] of [
+    ['два яйца жареных кусочек хлеба и борщ', /^1 кусочек/, 30],
+    ['два яйца жареных, кусок хлеба 40 г и борщ', /^1 кусок/, 40],
+    ['два яйца жареных ломтик хлеба и борщ', /^1 ломтик/, 30],
+    ['два яйца жареных два кусочка хлеба и борщ', /^2 кусочка/, 60],
+  ]) {
+    const { status, result } = await request('POST', '/api/foods/match-text', { text }, { cookie: userCookie })
+    assert.equal(status, 200)
+    assert.equal(result.allSegmentsMatched, true, text)
+    assert.deepEqual(result.unresolvedItems, [], text)
+    assert.equal(result.items.length, 3, text)
+    const [eggs, bread, soup] = result.items
+    assert.deepEqual([eggs.foodId, eggs.grams], ['dish-fried-eggs', 125], text)
+    assert.match(bread.name, /^Хлеб/i)
+    assert.match(bread.portionNote, note)
+    assert.equal(bread.grams, grams, text)
+    assert.equal(soup.foodId, 'soup-borsch', text)
+  }
+  assert.deepEqual(analyzeTextLocally('кусочек', BUILTIN_FOODS).items, [])
+
+  const breadWithButter = analyzeTextLocally('два кусочка хлеба с маслом', BUILTIN_FOODS)
+  assert.ok(breadWithButter.items.some((item) => item.foodId === 'dairy-butter'))
+  const plainBread = analyzeTextLocally('два кусочка хлеба без масла', BUILTIN_FOODS)
+  assert.equal(plainBread.allSegmentsMatched, true)
+  assert.equal(plainBread.items.length, 1)
+  assert.match(plainBread.items[0].portionNote, /^2 кусочка/)
+  assert.notEqual(plainBread.items[0].foodId, 'bread-white-toast')
+
+  const greenTea = analyzeTextLocally('сладкий зелёный чай с тремя ложечками сахара', BUILTIN_FOODS)
+  assert.deepEqual(greenTea.items.map(({ name, grams }) => [name, grams]), [
+    ['Чай зелёный без сахара', 250], ['Сахар-песок', 15],
+  ])
+  for (const text of ['сладкий чай с двумя ложечками', 'сладкий чай тремя ложечками']) {
+    const result = analyzeTextLocally(text, BUILTIN_FOODS)
+    assert.equal(result.allSegmentsMatched, true, text)
+    assert.deepEqual(result.items.map(({ foodId, grams }) => [foodId, grams]), [
+      ['drink-tea', 250], ['des-sugar', text.includes('двумя') ? 10 : 15],
+    ])
+  }
+  const honeyTea = analyzeTextLocally('сладкий чай с двумя ложечками мёда', BUILTIN_FOODS)
+  assert.deepEqual(honeyTea.items.map(({ foodId, grams }) => [foodId, grams]), [['drink-tea', 250], ['des-honey', 20]])
+})
+
 test('Разговорные фразы, время приёма пищи и диктовка без запятых сразу находят базовые блюда в полной базе', async () => {
   const queries = [
     'на утро на завтрак каша овсяная, чай без сахара, печенье',
@@ -938,17 +1051,17 @@ test('Разговорные фразы, время приёма пищи и д�
     [['grain-pearl-barley', 200], ['drink-tea', 250], ['des-sugar', 10]],
   )
 
-  const mixedWithUnknownBread = await request('POST', '/api/foods/match-text', {
+  const mixedWithToast = await request('POST', '/api/foods/match-text', {
     text: 'на утро перловая каша чай сладкий и два жареных кусочка хлеба',
   }, { cookie: userCookie })
-  assert.equal(mixedWithUnknownBread.status, 200)
-  assert.equal(mixedWithUnknownBread.result.mealType, 'breakfast')
-  assert.equal(mixedWithUnknownBread.result.allSegmentsMatched, false)
+  assert.equal(mixedWithToast.status, 200)
+  assert.equal(mixedWithToast.result.mealType, 'breakfast')
+  assert.equal(mixedWithToast.result.allSegmentsMatched, true)
   assert.deepEqual(
-    mixedWithUnknownBread.result.items.map((it) => [it.foodId, it.grams]),
-    [['grain-pearl-barley', 200], ['drink-tea', 250], ['des-sugar', 10]],
+    mixedWithToast.result.items.map((it) => [it.foodId, it.grams]),
+    [['grain-pearl-barley', 200], ['drink-tea', 250], ['des-sugar', 10], ['bread-white-toast', 44]],
   )
-  assert.deepEqual(mixedWithUnknownBread.result.unresolvedItems, [{ name: 'два жареных кусочка хлеба', reason: 'catalog' }])
+  assert.match(mixedWithToast.result.items[3].portionNote, /2 кусочка.*22 г.*44 г/)
 
   const teaThreeSpoons = await request('POST', '/api/foods/match-text', {
     text: 'чай черный с сахаром 3 ложечки',
@@ -959,10 +1072,136 @@ test('Разговорные фразы, время приёма пищи и д�
     teaThreeSpoons.result.items.map((it) => [it.foodId, it.grams]),
     [['drink-tea', 250], ['des-sugar', 15]],
   )
+  assert.match(teaThreeSpoons.result.items[1].portionNote, /3 ч\. ложки по 5 г/)
+
+  const teaVerbAdd = await request('POST', '/api/foods/match-text', {
+    text: 'в чай добавил 3 ложки сахара',
+  }, { cookie: userCookie })
+  assert.equal(teaVerbAdd.status, 200)
+  assert.equal(teaVerbAdd.result.allSegmentsMatched, true)
+  assert.deepEqual(
+    teaVerbAdd.result.items.map((it) => [it.foodId, it.grams]),
+    [['drink-tea', 250], ['des-sugar', 15]],
+  )
+  assert.match(teaVerbAdd.result.items[1].portionNote, /3 ч\. ложки по 5 г/)
+
+  for (const text of ['чай с 2 столовыми ложками сахара', 'чай с 2 ст. л. сахара']) {
+    const result = await request('POST', '/api/foods/match-text', { text }, { cookie: userCookie })
+    assert.equal(result.status, 200)
+    assert.equal(result.result.allSegmentsMatched, true)
+    assert.deepEqual(result.result.items.map(({ foodId, grams }) => [foodId, grams]), [['drink-tea', 250], ['des-sugar', 30]])
+    assert.match(result.result.items[1].portionNote, /2 ст\. ложки по 15 г/)
+  }
+
+  const dinnerCombo = await request('POST', '/api/foods/match-text', {
+    text: 'а на ужин яичница четыре яйца холодец 100 г чай сладкий с тремя ложками сахара и Печенька печенье',
+  }, { cookie: userCookie })
+  assert.equal(dinnerCombo.status, 200)
+  assert.equal(dinnerCombo.result.mealType, 'dinner')
+  assert.equal(dinnerCombo.result.allSegmentsMatched, true)
+  assert.deepEqual(
+    dinnerCombo.result.items.slice(0, 4).map((it) => [it.foodId, it.grams]),
+    [
+      ['dish-fried-eggs', 250],
+      ['dish-kholodets-pork-beef', 100],
+      ['drink-tea', 250],
+      ['des-sugar', 15],
+    ],
+  )
+  assert.match(dinnerCombo.result.items[4].name, /Печенье/i)
+  assert.match(dinnerCombo.result.items[0].portionNote, /Порция из 4 яиц/)
+  assert.match(dinnerCombo.result.items[3].portionNote, /3 ч\. ложки по 5 г/)
+
+  const piecesCheck = await request('POST', '/api/foods/match-text', {
+    text: '3 кусочка колбасы и 2 кусочка хлеба',
+  }, { cookie: userCookie })
+  assert.equal(piecesCheck.status, 200)
+  assert.equal(piecesCheck.result.allSegmentsMatched, true)
+  assert.match(piecesCheck.result.items[0].portionNote, /3 кусочка/)
+  assert.match(piecesCheck.result.items[1].portionNote, /2 кусочка/)
+  const doctorSausage = BUILTIN_FOODS.find(({ id }) => id === 'deli-doctor')
+  const sausagePortion = analyzeTextLocally('3 кусочка колбасы', [doctorSausage]).items[0]
+  assert.equal(sausagePortion.grams, 75)
+
+  const eggsTomatoToast = 'три яйца, помидор и два кусочка жареного хлеба'
+  const exactMeal = await request('POST', '/api/foods/match-text', { text: eggsTomatoToast }, { cookie: userCookie })
+  assert.equal(exactMeal.status, 200)
+  assert.equal(exactMeal.result.allSegmentsMatched, true)
+  assert.deepEqual(exactMeal.result.items.map(({ foodId, grams }) => [foodId, grams]), [
+    ['dairy-egg-boiled', 165], ['veg-tomato', 140], ['bread-white-toast', 44],
+  ])
+  assert.match(exactMeal.result.items[0].portionNote, /3 яйца.*55 г.*165 г/)
+  assert.match(exactMeal.result.items[1].portionNote, /1 помидор.*140 г/)
+  assert.match(exactMeal.result.items[2].portionNote, /2 кусочка.*22 г.*44 г/)
+  assert.equal(exactMeal.result.items[2].kcalPer100, 290)
+  assert.equal(exactMeal.result.items[2].kcal, 128)
+
+  const measuredToast = analyzeTextLocally('два кусочка хлеба в тостере 60 г', BUILTIN_FOODS).items[0]
+  assert.equal(measuredToast.foodId, 'bread-white-toast')
+  assert.equal(measuredToast.grams, 60)
+  assert.match(measuredToast.portionNote, /2 кусочка.*30 г.*60 г/)
+  const toastWithOil = analyzeTextLocally('хлеб жареный на масле', BUILTIN_FOODS)
+  assert.ok(toastWithOil.items.every(({ foodId }) => foodId !== 'bread-white-toast'))
+
+  const sugar = BUILTIN_FOODS.find(({ id }) => id === 'des-sugar')
+  const initialDrafts = dinnerCombo.result.items.map((item) => item.foodId === sugar.id ? { ...item, grams: 10 } : item)
+  const teaClarified = updateTeaSugarFromText('в чай добавил 3 ложки сахара', initialDrafts, sugar)
+  assert.equal(teaClarified.length, initialDrafts.length)
+  for (const [index, item] of initialDrafts.entries()) {
+    if (item.foodId !== sugar.id) assert.equal(teaClarified[index], item)
+  }
+  assert.equal(teaClarified[3].grams, 15)
+  assert.match(teaClarified[3].portionNote, /3 ч\. ложки по 5 г/)
+  assert.equal(updateTeaSugarFromText('в чай добавил ещё 3 ложки сахара', initialDrafts, sugar)[3].grams, 25)
+  const draftsWithoutSugar = initialDrafts.filter((item) => item.foodId !== sugar.id)
+  assert.equal(updateTeaSugarFromText('в чай добавил 3 ложки сахара', draftsWithoutSugar, sugar)[3].grams, 15)
+  assert.equal(updateTeaSugarFromText('в чай добавил 3 ложки сахара и 20 г масла', initialDrafts, sugar), undefined)
 
   const providerFetch = globalThis.fetch
   globalThis.fetch = async (_url, opts) => {
     const body = JSON.parse(opts.body)
+    const lastUser = String(body.messages.at(-1)?.content || '')
+    if (lastUser.includes(eggsTomatoToast)) {
+      return completion(body.model, {
+        mealType: 'snack', needsClarification: false, confidence: 0.94,
+        items: [
+          { name: 'Яйцо куриное варёное', grams: 120, confidence: 0.94 },
+          { name: 'Помидор свежий', grams: 100, confidence: 0.94 },
+          { name: 'Хлеб жареный', grams: 60, confidence: 0.94 },
+        ],
+      })
+    }
+    if (lastUser.includes('кусочка колбасы')) {
+      return completion(body.model, {
+        mealType: 'snack', needsClarification: false, confidence: 0.94,
+        items: [
+          { name: 'Колбаса Докторская варёная', grams: 45, confidence: 0.94 },
+          { name: 'Хлеб', grams: 50, confidence: 0.94 },
+          { name: 'Яичница-глазунья', grams: 200, confidence: 0.94 },
+        ],
+      })
+    }
+    if (lastUser.includes('добавил 3 ложки') || lastUser.includes('уточняю, сахара 15 г')) {
+      return completion(body.model, {
+        mealType: 'dinner',
+        needsClarification: false,
+        confidence: 0.94,
+        items: [
+          { name: 'Чай чёрный / зелёный без сахара', grams: 250, confidence: 0.94 },
+          { name: 'Сахар-песок', grams: 15, confidence: 0.94 },
+        ],
+      })
+    }
+    if (lastUser.includes('сладкий с сахаром')) {
+      return completion(body.model, {
+        mealType: 'dinner',
+        needsClarification: false,
+        confidence: 0.92,
+        items: [
+          { name: 'Чай сладкий с сахаром (3 ложки)', grams: 215, confidence: 0.92, assistantEstimate: { kcalPer100: 28, proteinPer100: 0, fatPer100: 0, carbsPer100: 7 } },
+        ],
+      })
+    }
     return completion(body.model, {
       mealType: 'breakfast',
       needsClarification: false,
@@ -984,6 +1223,54 @@ test('Разговорные фразы, время приёма пищи и д�
       [['grain-pearl-barley', 200, true], ['drink-tea', 220, true], ['des-sugar', 10, true]],
     )
     assert.ok(aiGroundedTea.result.items.every((it) => !it.estimateSource))
+
+    const aiSugarClarify = await request('POST', '/api/ai/analyze-food', {
+      text: 'в чай добавил 3 ложки сахара',
+      currentItems: [
+        { name: 'Чай чёрный / зелёный без сахара', grams: 250 },
+        { name: 'Сахар-песок', grams: 10 },
+      ],
+    }, { cookie: userCookie })
+    assert.equal(aiSugarClarify.status, 200)
+    assert.equal(aiSugarClarify.result.items[1].foodId, 'des-sugar')
+    assert.equal(aiSugarClarify.result.items[1].grams, 15)
+    assert.match(aiSugarClarify.result.items[1].portionNote, /3 ч\. ложки по 5 г/)
+
+    const aiSugarGrams = await request('POST', '/api/ai/analyze-food', {
+      text: 'уточняю, сахара 15 г',
+      currentItems: [{ name: 'Чай чёрный / зелёный без сахара', grams: 250 }],
+    }, { cookie: userCookie })
+    assert.equal(aiSugarGrams.status, 200)
+    assert.equal(aiSugarGrams.result.items[1].grams, 15)
+    assert.equal(aiSugarGrams.result.items[1].portionNote, '15 г из текста')
+
+    const aiCountedPortions = await request('POST', '/api/ai/analyze-food', {
+      text: '3 кусочка колбасы и 2 кусочка хлеба, яичница из 4 яиц',
+    }, { cookie: userCookie })
+    assert.equal(aiCountedPortions.status, 200)
+    assert.match(aiCountedPortions.result.items[0].portionNote, /3 кусочка.*25 г.*75 г/)
+    assert.match(aiCountedPortions.result.items[1].portionNote, /2 кусочка.*50 г/)
+    assert.match(aiCountedPortions.result.items[2].portionNote, /4 яиц.*63 г \/ яйцо.*250 г/)
+
+    const aiExactMeal = await request('POST', '/api/ai/analyze-food', { text: eggsTomatoToast }, { cookie: userCookie })
+    assert.equal(aiExactMeal.status, 200)
+    assert.deepEqual(aiExactMeal.result.items.map(({ foodId, grams, portionNote }) => [foodId, grams, portionNote]), [
+      ['dairy-egg-boiled', 165, '3 яйца (≈ 55 г / яйцо, итого 165 г)'],
+      ['veg-tomato', 140, '1 помидор (≈ 140 г)'],
+      ['bread-white-toast', 44, '2 кусочка (≈ 22 г / кусочек, итого 44 г)'],
+    ])
+
+    const aiSweetTeaSplit = await request('POST', '/api/ai/analyze-food', {
+      text: 'чай сладкий с сахаром 3 ложки',
+      currentItems: [{ name: 'Холодец домашний свино-говяжий', grams: 100 }],
+    }, { cookie: userCookie })
+    assert.equal(aiSweetTeaSplit.status, 200)
+    assert.deepEqual(
+      aiSweetTeaSplit.result.items.map((it) => [it.foodId, it.grams, Boolean(it.groundedFromCatalog)]),
+      [['drink-tea', 215, true], ['des-sugar', 15, true]],
+    )
+    assert.ok(aiSweetTeaSplit.result.items.every((it) => !it.estimateSource))
+    assert.match(aiSweetTeaSplit.result.items[1].portionNote, /3 ч\. ложки по 5 г/)
   } finally {
     globalThis.fetch = providerFetch
   }

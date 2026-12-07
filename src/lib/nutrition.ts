@@ -237,7 +237,8 @@ const RU_ROOT_ALIASES: Array<[RegExp, string]> = [
   [/^желуд/, 'желуд'],
   [/^пуп(к|оч)/, 'пупк'],
   [/^потро/, 'потрох'],
-  [/^печен/, 'печен'],
+  [/^печень[еяю]|^печеньк|^печенюш/, 'печенье'],
+  [/^печен(ь(?![еяюк])|и|ью|к|оч)/, 'печен'],
   [/^холод(ец|ц)/, 'холодц'],
   [/^пере?ц/, 'перц'],
   [/^цыпл(енок|енк|ят)/, 'цыплен'],
@@ -292,8 +293,6 @@ const RU_ROOT_ALIASES: Array<[RegExp, string]> = [
   [/^грудин/, 'грудин'],
   [/^крыл/, 'крыл'],
   [/^сердц|^сердеч/, 'сердц'],
-  [/^печень[еяю]|^печенюш/, 'печенье'],
-  [/^печен(ь(?![еяю])|и|ью|к|оч)/, 'печен'],
   [/^котлет/, 'котлет'],
   [/^биточ/, 'биточ'],
   [/^тефтел/, 'тефтел'],
@@ -393,7 +392,12 @@ function wordsMatchRu(candWord: string, queryWord: string): boolean {
   const candStem = stemRuWord(candWord)
   const queryStem = stemRuWord(queryWord)
   if (candStem === queryStem) return true
-  if ((candStem === 'сыр' && queryStem === 'сырок') || (candStem === 'сырок' && queryStem === 'сыр')) {
+  if (
+    (candStem === 'сыр' && queryStem === 'сырок') ||
+    (candStem === 'сырок' && queryStem === 'сыр') ||
+    (candStem === 'печен' && queryStem === 'печенье') ||
+    (candStem === 'печенье' && queryStem === 'печен')
+  ) {
     return false
   }
   if (candWord.length >= 4 && queryWord.length >= 4 && (candWord.includes(queryWord) || queryWord.includes(candWord))) {
@@ -473,7 +477,15 @@ const NUMBER_WORDS: Record<string, number> = {
   четырьмя: 4,
   пять: 5,
   пятью: 5,
+  шесть: 6,
+  семь: 7,
+  восемь: 8,
+  девять: 9,
+  десять: 10,
 }
+
+const FOOD_COUNT_WORDS = Object.keys(NUMBER_WORDS).join('|')
+const LEADING_FOOD_COUNT = new RegExp(`^(?<count>\\d+(?:\\.\\d+)?|${FOOD_COUNT_WORDS})\\s+(?<food>[а-я].*)$`)
 
 const EGG_COUNTS_IN_DISH: Record<string, number> = {
   один: 1,
@@ -600,27 +612,38 @@ function detectMethodLabelFromName(name: string): string | null {
   return null
 }
 
-const COUNTED_EGGS = /^(?<quantity>\d+|одно|один|одна|два|две|три|четыре|пять)\s+(?<dish>(?:[а-я]+\s+){0,3}(?:яйцо|яйца|яиц)(?=\s|$))/
+const COUNTED_EGGS = new RegExp(`^(?<quantity>\\d+|одно|${FOOD_COUNT_WORDS})\\s+(?<dish>(?:[а-я]+\\s+){0,3}(?:яйцо|яйца|яиц)(?=\\s|$))`)
 const EGGS_IN_DISH = /(?:^|\s)из\s+(?<quantity>\d+|одного|двух|трех|четырех|пяти|шести|семи|восьми|девяти|десяти)\s+(?:курин(?:ого|ых)\s+)?(?:яйца|яиц)(?=\s|$)/
 const EGG_PORTION_RE = /(?:^|\s)(?:из\s+)?(?<quantity>\d+|одного|одно|один|одна|двух|два|две|трех|три|четырех|четыре|пяти|пять|шести|шесть|семи|семь|восьми|восемь|девяти|девять|десяти|десять)\s+(?:курин(?:ого|ых)\s+)?(?:яйц[оа]?|яиц)(?=\s|$)/
+const PIECE_WITH_MODIFIER = new RegExp(
+  `(?<!\\S)(\\d+(?:\\.\\d+)?|${FOOD_COUNT_WORDS})\\s+((?:поджар|обжар|жарен|тонк|толст|больш|небольш|маленьк|крупн|мелк)[а-я]*)\\s+((?:кусоч|куск|кусок|ломт)[а-я]*)(?=\\s|$)`,
+  'g',
+)
+
+const SINGLE_SLICE = /^(?:кусочек|кусок|ломтик)(?=\s|$)/
+
+function normalizePortionWording(text: string) {
+  return normalizeRu(text).replace(PIECE_WITH_MODIFIER, '$1 $3 $2').replace(SINGLE_SLICE, '1 $&')
+}
 
 function stripGramsForMatch(segment: string): string {
-  return normalizeRu(segment)
+  return normalizePortionWording(segment)
     .replace(COUNTED_EGGS, '$<dish>')
     .replace(EGGS_IN_DISH, ' ')
     .replace(/(?<=(?:яичниц\S*|омлет\S*|глазунь\S*|шакшук\S*|менемен\S*)\s+)(?:\d+|одно|один|одна|два|две|три|четыре|пять|шесть|семь|восемь|девять|десять)\s+(?:яйц[оа]?|яиц)(?=\s|$)/g, ' ')
     .replace(
-      /(?:^|\s)\d+(?:\.\d+)?\s*(?:г|гр|грамм(?:а|ов)?|мл|кг|килограмм(?:а|ов)?|шт|штук(?:и)?|кусок|куск(?:а|ов)|ломт(?:ик|ика)|тарелк(?:а|и)|порц(?:ия|ии)|стакан(?:а)?|чаш(?:ка|ки)|(?:(?:ч|чайн\S*|ст|столов\S*)\s+)?(?:лож(?:ка|ки|кой|ками|ек|ке|ку)|ложеч(?:ка|ки|кой|ками|ек|ке|ку))|ч\s*л|ст\s*л|пач(?:ка|ки)|банк(?:а|и))(?=\s|$)/g,
+      /(?:^|\s)\d+(?:\.\d+)?\s*(?:г|гр|грамм(?:а|ов)?|мл|кг|килограмм(?:а|ов)?|шт|штук(?:и)?|кусок|куск(?:а|ов)|кусоч(?:ек|ка|ков)|ломт(?:ик|ика|иков)|тарелк(?:а|и|ок)|порц(?:ия|ии|ий)|стакан(?:а|ов)?|круж(?:ка|ки|ек)|чаш(?:ка|ки|ек)|(?:(?:ч|чайн\S*|ст|столов\S*)\s+)?(?:лож(?:ка|ки|кой|ками|ек|ке|ку)|ложеч(?:ка|ки|кой|ками|ек|ке|ку))|ч\s*л|ст\s*л|пач(?:ка|ки|ек)|банк(?:а|и|ок))(?=\s|$)/g,
       ' ',
     )
     .replace(
-      /(?:^|\s)(?:одной|двумя|тремя|четырьмя|пятью|один|одна|одну|два|две|три|четыре|пять|пару|пара|пол|полтора)\s+(?:(?:ч|чайн\S*|ст|столов\S*)\s+)?(?:лож(?:ка|ки|кой|ками|ек|ке|ку)|ложеч(?:ка|ки|кой|ками|ек|ке|ку))(?=\s|$)/g,
+      /(?:^|\s)(?:одной|двумя|тремя|четырьмя|пятью|один|одна|одну|одно|два|две|три|четыре|пять|пару|пара|пол|полтора)\s+(?:шт|штук(?:и)?|кусок|куск(?:а|ов)|кусоч(?:ек|ка|ков)|ломт(?:ик|ика|иков)|тарелк(?:а|и|ок)|порц(?:ия|ии|ий)|стакан(?:а|ов)?|круж(?:ка|ки|ек)|чаш(?:ка|ки|ек)|пач(?:ка|ки|ек)|банк(?:а|и|ок)|(?:(?:ч|чайн\S*|ст|столов\S*)\s+)?(?:лож(?:ка|ки|кой|ками|ек|ке|ку)|ложеч(?:ка|ки|кой|ками|ек|ке|ку)))(?=\s|$)/g,
       ' ',
     )
     .replace(/(?<![.,])\b(\d{2,4})\b(?!\.\d)(?!\s*%)/g, (m) => {
       const n = Number(m)
       return n >= 25 && n <= 2000 && n !== 70 && n !== 82 ? ' ' : m
     })
+    .replace(LEADING_FOOD_COUNT, '$<food>')
     .replace(/\s+/g, ' ')
     .trim()
 }
@@ -1188,19 +1211,86 @@ function collectFoodAlternatives(
   return options
 }
 
-function parseGramsFromSegment(segment: string, food: FoodItem): { grams: number; note: string; needsReview?: boolean } {
-  const norm = normalizeRu(segment)
+const FOOD_UNIT_RE = new RegExp(`(?<!\\S)(\\d+(?:[.,]\\d+)?|${FOOD_COUNT_WORDS})\\s*(?:(чайн\\S*|ч|столов\\S*|ст)\\s+)?(шт|яйц|яиц|банан|яблок|кусоч|куск|кусок|ломт|тарелк|стакан|круж|ложеч|лож|порц|пач|банк)`)
+const SUGAR_WITH_UNIT = `(?:${FOOD_UNIT_RE.source}\\S*\\s+сахар[а-я]*|сахар[а-я]*\\s+${FOOD_UNIT_RE.source}\\S*)`
+
+function expandSpoonAbbreviations(text: string): string {
+  return text.replace(/(?<![а-яёa-z])(ч|ст)\.?\s*л\.?(?=\s|$)/gi, (_, abbreviation: string) =>
+    abbreviation.toLowerCase() === 'ч' ? 'чайная ложка' : 'столовая ложка',
+  )
+}
+
+function gramsPerPortionUnit(food: Pick<FoodItem, 'portions'>, unit: RegExp): number | undefined {
+  for (const portion of food.portions) {
+    const label = normalizeRu(portion.label)
+    if (!unit.test(label)) continue
+    const count = Number(label.match(/^([\d.]+)\s+/)?.[1] ?? 1)
+    if (Number.isFinite(count) && count > 0) return portion.grams / count
+  }
+  return undefined
+}
+
+export function getSugarSpoonPortion(text: string, sugar: FoodItem) {
+  const norm = normalizeRu(expandSpoonAbbreviations(text))
+  const portions = [...norm.matchAll(new RegExp(`(?<!\\S)${SUGAR_WITH_UNIT}(?=\\s|$)`, 'g'))]
+    .filter((match) => (match[3] || match[6]).startsWith('лож'))
+  return portions.length === 1 ? parseGramsFromSegment(portions[0][0], sugar) : undefined
+}
+
+export function updateTeaSugarFromText(text: string, items: AnalyzedFoodDraft[], sugar: FoodItem): AnalyzedFoodDraft[] | undefined {
+  const input = normalizeRu(expandSpoonAbbreviations(text))
+  const clarification = input.match(new RegExp(`^в чай (?:(?:добавил[аи]?|добавь|добавить|положил[аи]?|положи) )?(?<extra>еще )?(?<portion>${SUGAR_WITH_UNIT})$`))?.groups
+  if (!clarification) return
+  const portion = getSugarSpoonPortion(clarification.portion, sugar)
+  if (!portion) return
+  const tea = items.filter((item) => item.category === 'Напитки' && /^чай(?:\s|$)/.test(normalizeRu(item.name)) && !item.estimateSource)
+  const currentSugar = items.filter((item) => item.foodId === sugar.id)
+  if (tea.length !== 1 || currentSugar.length > 1) return
+
+  const previous = clarification.extra ? currentSugar[0]?.grams ?? 0 : 0
+  const grams = previous + portion.grams
+  if (grams > 5000) return
+  const [draft] = analyzeTextLocally(`${sugar.name} ${grams} г`, [sugar]).items
+  if (!draft) return
+  const updated = {
+    ...draft,
+    portionNote: previous ? `${portion.grams} г дополнительно · всего ${grams} г` : portion.note,
+  }
+  return currentSugar.length
+    ? items.map((item) => item === currentSugar[0] ? updated : item)
+    : items.flatMap((item) => item === tea[0] ? [item, updated] : [item])
+}
+
+type ParsedPortion = { grams: number; note: string; needsReview?: boolean; specified?: boolean }
+type PortionReference = Pick<FoodItem, 'name' | 'defaultGrams' | 'portions'> & Partial<Pick<FoodItem, 'id' | 'category'>>
+
+export function getMentionedFoodPortion(text: string, food: PortionReference & Pick<FoodItem, 'synonyms'>, estimatedGrams?: number): ParsedPortion | undefined {
+  const names = [food.name, ...(food.synonyms ?? [])]
+  const segments = getFoodTextSegments(text).filter((part) => {
+    const name = stripGramsForMatch(part)
+    return names.some((candidate) =>
+      name === normalizeRu(candidate) || matchesPhotoFoodName(name, candidate),
+    )
+  })
+  if (segments.length !== 1) return
+  const portion = parseGramsFromSegment(segments[0], food, estimatedGrams)
+  return portion.specified ? portion : undefined
+}
+
+function parseGramsFromSegment(segment: string, food: PortionReference, estimatedGrams?: number): ParsedPortion {
+  const norm = normalizePortionWording(segment)
   const gramMatch = norm.match(/(?:^|\s)(\d+(?:\.\d+)?)\s*(г|гр|грамм(?:а|ов)?|мл|кг|килограмм(?:а|ов)?)(?=\s|$)/)
+  let explicitGrams = 0
   if (gramMatch) {
     const val = Number(gramMatch[1]) * (/^к/.test(gramMatch[2]) ? 1000 : 1)
     const grams = Math.round(val)
     if (Number.isFinite(grams) && grams > 0) {
-      return { grams, note: `${grams} г из текста` }
+      explicitGrams = grams
     }
   }
 
   const recipeEggCount = norm.match(EGG_PORTION_RE)?.groups?.quantity
-  if (recipeEggCount) {
+  if (recipeEggCount && /(?:яичниц|омлет|шакшук|менемен)/i.test(food.name)) {
     const quantity = EGG_COUNTS_IN_DISH[recipeEggCount] ?? Number(recipeEggCount)
     if (Number.isSafeInteger(quantity) && quantity > 0) {
       const portions = food.portions.flatMap((portion) => {
@@ -1211,72 +1301,150 @@ function parseGramsFromSegment(segment: string, food: FoodItem): { grams: number
       const base = portions.find((portion) => portion.eggs === quantity) || portions[0]
       const grams = base ? Math.round((base.grams / base.eggs) * quantity) : 0
       if (grams > 0 && grams <= 5000) {
-        const perEgg = Math.round(grams / quantity)
-        return { grams, note: `Порция из ${quantity} яиц (≈ ${perEgg} г / яйцо)` }
+        const totalGrams = explicitGrams || grams
+        const perEgg = Math.round(totalGrams / quantity)
+        const eggs = quantity === 1 ? '1 яйца' : `${quantity} яиц`
+        return { grams: totalGrams, note: `Порция из ${eggs} (≈ ${perEgg} г / яйцо, итого ${totalGrams} г)`, specified: true }
       }
     }
-    if (EGGS_IN_DISH.test(norm)) {
+    if (!estimatedGrams && !explicitGrams && EGGS_IN_DISH.test(norm)) {
       return { grams: food.defaultGrams || 100, note: 'Для указанного количества яиц уточните вес готового блюда.', needsReview: true }
     }
   }
 
-  const normWithoutPercent = norm.replace(/\b\d+(?:[.,]\d+)?\s*%/g, ' ')
-  const standaloneNum = normWithoutPercent.match(/(?:^|\s)(\d{2,4})(?=\s|$)/)
-  if (standaloneNum) {
-    const val = Number(standaloneNum[1])
-    if (Number.isFinite(val) && val >= 15 && val <= 2000) {
-      return { grams: Math.round(val), note: `${Math.round(val)} г из текста` }
+  const eggQuantity = norm.match(COUNTED_EGGS)?.groups?.quantity
+  const unitMatch = norm.match(FOOD_UNIT_RE)
+  const leadingCount = !explicitGrams ? norm.match(LEADING_FOOD_COUNT)?.groups?.count : undefined
+  const bareQuantity = leadingCount && (NUMBER_WORDS[leadingCount] ?? Number(leadingCount)) <= 30 ? leadingCount : undefined
+  if (eggQuantity || unitMatch || bareQuantity) {
+    const rawQty = eggQuantity || unitMatch?.[1] || bareQuantity || ''
+    const qty = rawQty === 'одно' ? 1 : NUMBER_WORDS[rawQty] ?? Number(rawQty.replace(',', '.'))
+    if (Number.isFinite(qty) && qty > 0) {
+      const catalogUnit = gramsPerPortionUnit(food, /^(?!\d+(?:\.\d+)?\s+г[\s\d]*$)\d+(?:\.\d+)?\s+[а-я]/)
+      const modelUnit = estimatedGrams ? estimatedGrams / qty : undefined
+      const unitBase = catalogUnit ?? modelUnit ?? (food.defaultGrams || 100)
+      const pieceGrams = () => gramsPerPortionUnit(food, /кус|ломт/) ?? modelUnit ?? Math.min(unitBase, 40)
+      const spoonType = unitMatch?.[2] ?? ''
+      const unit = unitMatch?.[3] ?? ''
+      const ruPlural = (n: number, one: string, few: string, many: string) => {
+        if (!Number.isInteger(n)) return few
+        const mod10 = n % 10
+        const mod100 = n % 100
+        if (mod10 === 1 && mod100 !== 11) return one
+        if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return few
+        return many
+      }
+      let perUnit = unitBase
+      let unitLabel = 'шт.'
+      let unitPerOne = 'шт.'
+      if (unit.startsWith('лож')) {
+        if (/^ч/i.test(spoonType) || (unit.startsWith('ложеч') && !/^ст/i.test(spoonType))) {
+          perUnit = gramsPerPortionUnit(food, /(?:^|\s)(?:ч|чайн\S*)\s+лож/) ?? 5
+          unitLabel = ruPlural(qty, 'ч. ложка', 'ч. ложки', 'ч. ложек')
+        } else if (/^ст/i.test(spoonType)) {
+          perUnit = gramsPerPortionUnit(food, /(?:^|\s)(?:ст|столов\S*)\s+лож/) ?? 15
+          unitLabel = ruPlural(qty, 'ст. ложка', 'ст. ложки', 'ст. ложек')
+        } else {
+          perUnit = gramsPerPortionUnit(food, /лож/) ?? 20
+          const isTea = perUnit === 5
+          unitLabel = isTea
+            ? ruPlural(qty, 'ч. ложка', 'ч. ложки', 'ч. ложек')
+            : ruPlural(qty, 'ложка', 'ложки', 'ложек')
+        }
+      } else if (unit.startsWith('стакан')) {
+        perUnit = 250
+        unitLabel = ruPlural(qty, 'стакан', 'стакана', 'стаканов')
+        unitPerOne = 'стакан'
+      } else if (unit.startsWith('круж')) {
+        perUnit = 250
+        unitLabel = ruPlural(qty, 'кружка', 'кружки', 'кружек')
+        unitPerOne = 'кружка'
+      } else if (unit.startsWith('тарелк')) {
+        perUnit = 320
+        unitLabel = ruPlural(qty, 'тарелка', 'тарелки', 'тарелок')
+        unitPerOne = 'тарелка'
+      } else if (unit.startsWith('кусоч')) {
+        perUnit = pieceGrams()
+        unitLabel = ruPlural(qty, 'кусочек', 'кусочка', 'кусочков')
+        unitPerOne = 'кусочек'
+      } else if (unit.startsWith('куск') || unit === 'кусок') {
+        perUnit = pieceGrams()
+        unitLabel = ruPlural(qty, 'кусок', 'куска', 'кусков')
+        unitPerOne = 'кусок'
+      } else if (unit.startsWith('ломт')) {
+        perUnit = pieceGrams()
+        unitLabel = ruPlural(qty, 'ломтик', 'ломтика', 'ломтиков')
+        unitPerOne = 'ломтик'
+      } else if (unit.startsWith('порц')) {
+        unitLabel = ruPlural(qty, 'порция', 'порции', 'порций')
+        unitPerOne = 'порция'
+      } else if (unit.startsWith('пач')) {
+        unitLabel = ruPlural(qty, 'пачка', 'пачки', 'пачек')
+        unitPerOne = 'пачка'
+      } else if (unit.startsWith('банк')) {
+        unitLabel = ruPlural(qty, 'банка', 'банки', 'банок')
+        unitPerOne = 'банка'
+      } else if (unit.startsWith('яйц') || unit === 'яиц' || eggQuantity) {
+        unitLabel = ruPlural(qty, 'яйцо', 'яйца', 'яиц')
+        unitPerOne = 'яйцо'
+      }
+      const totalGrams = explicitGrams || Math.round(qty * perUnit)
+      perUnit = Math.round((explicitGrams ? totalGrams / qty : perUnit) * 10) / 10
+      const note = unit.startsWith('лож')
+        ? `${qty} ${unitLabel} по ${perUnit} г (итого ${totalGrams} г)`
+        : `${qty} ${unitLabel} (≈ ${perUnit} г / ${unitPerOne}, итого ${totalGrams} г)`
+      if (totalGrams > 0 && totalGrams <= 5000) return { grams: totalGrams, note, specified: true }
     }
   }
 
-  const eggQuantity = norm.match(COUNTED_EGGS)?.groups?.quantity
-  const unitMatch = norm.match(
-    /(\d+(?:[.,]\d+)?|один|одна|одну|одной|два|две|двумя|пару|пара|три|тремя|четыре|четырьмя|пять|пятью|пол|половина|полтора)\s*(?:(чайн\S*|ч\.?|столов\S*|ст\.?)\s+)?(шт|штук|штуки|яйц|банан|яблок|куск|ломт|тарелк|стакан|круж|ложеч|лож|порц|пач|банк)/,
-  )
-  if (eggQuantity || unitMatch) {
-    const rawQty = eggQuantity || unitMatch?.[1] || ''
-    const qty = rawQty === 'одно' ? 1 : NUMBER_WORDS[rawQty] ?? Number(rawQty.replace(',', '.'))
-    if (Number.isFinite(qty) && qty > 0) {
-      const unitBase = food.portions[0]?.grams || food.defaultGrams || 100
-      const spoonType = unitMatch?.[2] ?? ''
-      const unit = unitMatch?.[3] ?? ''
-      let perUnit = unitBase
-      if (unit.startsWith('лож')) {
-        const spoonPortion = food.portions.find((p) => /лож/i.test(p.label))
-        if (/^ч/i.test(spoonType) || (unit.startsWith('ложеч') && !/^ст/i.test(spoonType))) perUnit = 5
-        else if (/^ст/i.test(spoonType)) perUnit = spoonPortion?.grams || 15
-        else perUnit = spoonPortion?.grams || 20
-      } else if (unit.startsWith('стакан') || unit.startsWith('круж')) perUnit = 250
-      else if (unit.startsWith('тарелк')) perUnit = 320
-      else if (unit.startsWith('куск') || unit.startsWith('ломт')) perUnit = Math.min(unitBase, 40)
-      return {
-        grams: Math.max(5, Math.round(qty * perUnit)),
-        note: `Оценка по количеству (${qty})`,
-      }
-    }
+  if (explicitGrams) return { grams: explicitGrams, note: `${explicitGrams} г из текста`, specified: true }
+
+  const normWithoutPercent = norm.replace(/\b\d+(?:[.,]\d+)?\s*%/g, ' ')
+  const standaloneNum = normWithoutPercent.match(/(?:^|\s)(\d{2,4})(?=\s|$)/)
+  if (standaloneNum) {
+    const grams = Number(standaloneNum[1])
+    if (grams >= 15 && grams <= 2000) return { grams, note: `${grams} г из текста`, specified: true }
   }
 
   const defaultGrams = food.defaultGrams || 100
   if (food.id === 'des-sugar' && defaultGrams === 10) {
-    return { grams: defaultGrams, note: '2 ч. ложки (по 5 г)' }
+    return { grams: defaultGrams, note: '2 ч. ложки по 5 г (итого 10 г) · проверьте вес' }
   }
-  return { grams: defaultGrams, note: 'Стандартная порция' }
+  const portionLabel = food.portions[0]?.label
+  if (portionLabel && /^1\s+(?!г(?:\s|$)|кг(?:\s|$)|мл(?:\s|$))[а-яё]/i.test(portionLabel)) {
+    const grams = food.portions[0].grams
+    return {
+      grams,
+      note: `${portionLabel} (≈ ${grams} г)`,
+      specified: /^(?:Овощи и грибы|Фрукты и ягоды)$/.test(food.category ?? '') &&
+        matchesPhotoFoodName(stripGramsForMatch(norm), portionLabel.replace(/^1\s+/, '')),
+    }
+  }
+  const hasHelpfulPortionLabel = portionLabel && !/^\d+\s*г$/i.test(portionLabel.trim())
+  return {
+    grams: defaultGrams,
+    note: hasHelpfulPortionLabel
+      ? `Ориентир: ${portionLabel} (${defaultGrams} г)`
+      : `Стандартная порция (≈ ${defaultGrams} г)`,
+  }
 }
 
 const LEADING_FILLERS_RE =
-  /^\s*(?:(?:пожалуйста|я|мы|там|тут|вот|ну|короче|значит|ещ[её]|потом|затем|также|тоже|немног[оа]|немножк[оа]|чуть|позавтракал[аи]?|пообедал[аи]?|поужинал[аи]?|перекусил[аи]?|закинуть|закинь|добавить|добавь|записать|запиши|положи|перенеси|съел[аи]?|поел[аи]?|выпил[аи]?|покушал[аи]?|кушал[аи]?)(?![а-яё])[\s,.:]*)+/i
+  /^\s*(?:(?:пожалуйста|а|я|мы|у\s+меня|там|тут|вот|ну|короче|значит|был[аио]?|ещ[её]|потом|затем|также|тоже|немног[оа]|немножк[оа]|чуть|позавтракал[аи]?|пообедал[аи]?|поужинал[аи]?|перекусил[аи]?|закинуть|закинь|добавить|добавь|добавил[аи]?|положил[аи]?|насыпал[аи]?|налил[аи]?|взял[аи]?|записать|запиши|положи|перенеси|съел[аи]?|поел[аи]?|выпил[аи]?|покушал[аи]?|кушал[аи]?|затоптал[аи]?|наел(?:ся|ась|ись)|наедил(?:ся|ась|ись)|зарядил(?:ся|ась|ись)|(?:на|обо)жрал(?:ся|ась|ись))(?![а-яё])[\s,.:]*)+/i
 
 export function getFoodTextSegments(text: string): string[] {
-  return text
+  return expandSpoonAbbreviations(text)
     .replace(/(?<![а-яё])(?:(?:в|на)\s+)?(?:завтрак|обед|ужин|перекус|полдник)(?![а-яё])/gi, ' ')
     .replace(/(?<![а-яё])(?:на\s+утро|с\s+утра|утром|поутру|на\s+завтра|дн[её]м|вечером|на\s+ночь|перед\s+сном|сегодня|вчера)(?![а-яё])/gi, ' ')
     .replace(LEADING_FILLERS_RE, '')
     .replace(/,\s*(?=(?:без\s+(?:добавления\s+)?масла|с\s+(?:добавлением\s+)?масл(?:а|ом)|на\s+масле)(?![а-яё]))/gi, ' ')
     .replace(/без\s+добавления\s+масла(?![а-яё])/gi, 'без масла')
     .replace(/(?<![а-яёa-z])(ч|ст|г|гр|кг|мл|шт|л)\.(?=\s|$)/gi, '$1')
-    .split(/(?<!\d)[,.](?!\d)|[;\n]+|\s+(?:и|плюс)\s+|(?<=[а-яё\d%])\s*\+\s*(?=[а-яё\d])/i)
-    .map((part) => part.replace(LEADING_FILLERS_RE, '').trim())
+    .split(/(?<!\d)[,.]|[,.](?!\d)|[;\n]+|\s+(?:и|плюс)\s+|(?<=[а-яё\d%])\s*\+\s*(?=[а-яё\d])/i)
+    .map((part) => part.replace(LEADING_FILLERS_RE, '').replace(/^(?:в|во)\s+(?=(?:ча[йяюе]|кофе)(?![а-яё]))/i, '').trim())
     .filter(Boolean)
+    .map(normalizeFriedEggPhrase)
+    .map(normalizeSweetDrinkSpoons)
 }
 
 const MILK_PREPOSITION = '(?:на\\s+молоке|с\\s+молоком)'
@@ -1286,6 +1454,20 @@ const MILK_DETAILS = `${MILK_PREPOSITION}(?:\\s+(?<fat>${MILK_FAT}))?(?:\\s+(?<w
 const LEADING_MILK = new RegExp(`^${MILK_DETAILS}\\s+(?<dish>.+)$`, 'i')
 const TRAILING_MILK = new RegExp(`^(?<dish>.+?)\\s+${MILK_DETAILS}$`, 'i')
 const EXPLICIT_FOOD_WEIGHT = new RegExp(`(?:^|\\s)${FOOD_WEIGHT}(?=\\s|$)`, 'i')
+const EGG_QUANTITY_WORD = `(?:\\d+|одно|одного|двух|трех|четырех|${FOOD_COUNT_WORDS})`
+const FRIED_EGG_PHRASE = new RegExp(
+  `^(?<verb>(?:по|под|об)?жарил[аи]? )?(?:(?<firstCount>${EGG_QUANTITY_WORD}) )?(?<eggs>(?:(?:курин|(?:по|под|об)?жарен)[а-я]+ )*(?:яйцо(?:м)?|яйца(?:ми)?|яиц)(?: (?:курин|(?:по|под|об)?жарен)[а-я]+)*)(?: (?<lastCount>${EGG_QUANTITY_WORD}))?(?: (?<weight>${FOOD_WEIGHT}))?$`,
+)
+
+function normalizeFriedEggPhrase(text: string): string {
+  const phrase = normalizeRu(text).match(FRIED_EGG_PHRASE)?.groups
+  if (!phrase || (!phrase.verb && !/жарен/.test(phrase.eggs))) return text
+  const count = phrase.firstCount || phrase.lastCount
+  const quantity = count
+    ? NUMBER_WORDS[count] ?? EGG_COUNTS_IN_DISH[count] ?? Number(count)
+    : /(?:^|\s)яйцо(?:м)?(?=\s|$)/.test(phrase.eggs) ? 1 : 0
+  return ['яичница', quantity > 0 ? `из ${quantity} яиц` : '', phrase.weight].filter(Boolean).join(' ')
+}
 
 export function parseMilkPhrase(text: string) {
   const leading = text.match(LEADING_MILK)
@@ -1312,13 +1494,32 @@ function getDishWithoutMilk(name: string): string | null {
   return null
 }
 
+const DRINK_WORD = /(?:^|\s)(?:ча[йяюе]|кофе)(?=\s|$)/
+const EXPLICIT_DRINK_SUGAR = new RegExp(`(?:^|\\s)(?:с|со)\\s+(?:${SUGAR_WITH_UNIT}|сахар[а-я]*)(?=\\s|$)`)
+const SWEET_DRINK_WORD = /(?:^|\s)сладк(?:ий|ая|ое|ого)(?=\s|$)/
+const OTHER_SWEETENER_WORD = /(?:^|\s)(?:мед(?:а|ом|у)?|сироп[а-я]*|сахарозаменител[а-я]*|стеви[а-я]*)(?=\s|$)/
+const COUNTED_DRINK_SPOONS = new RegExp(
+  `^(?<drink>.+?)\\s+(?:(?:с|со)\\s+)?(?<spoons>(?:\\d+|${FOOD_COUNT_WORDS})\\s+(?:(?:чайн|столов)\\S*\\s+)?лож(?:к|еч)\\S*)$`,
+)
+
+function normalizeSweetDrinkSpoons(text: string): string {
+  const norm = normalizeRu(text)
+  if (!SWEET_DRINK_WORD.test(norm) || !DRINK_WORD.test(norm) || /сахар/.test(norm) || OTHER_SWEETENER_WORD.test(norm)) return text
+  const parts = norm.match(COUNTED_DRINK_SPOONS)?.groups
+  return parts ? `${parts.drink} с ${parts.spoons} сахара` : text
+}
+
 function rewriteSweetDrinkPhrase(text: string): string {
   const norm = normalizeRu(text)
-  if (mentionsWithoutSugar(norm) || /(?:^|\s)(?:с|со)\s+сахар/i.test(norm)) return text
-  if (!/(?:^|\s)(?:ча[йяюе]|кофе)(?=\s|$)/.test(norm)) return text
-  if (!/(?:^|\s)сладк(?:ий|ая|ое|ого)(?=\s|$)/.test(norm)) return text
+  if (mentionsWithoutSugar(norm)) return text
+  if (!DRINK_WORD.test(norm)) return text
+  if (!SWEET_DRINK_WORD.test(norm)) return text
   const stripped = text.replace(/(?<![а-яё])сладк(?:ий|ая|ое|ого)(?![а-яё])/gi, ' ').replace(/\s+/g, ' ').trim()
-  return stripped ? `${stripped} с сахаром` : text
+  if (!stripped) return text
+  if (EXPLICIT_DRINK_SUGAR.test(norm) || OTHER_SWEETENER_WORD.test(norm)) {
+    return stripped
+  }
+  return `${stripped} с сахаром`
 }
 
 export function analyzeTextLocally(
@@ -1329,7 +1530,10 @@ export function analyzeTextLocally(
 ): AnalyzeFoodResponse {
   const mealType = extractMealFromPhrase(text) || mealHint || guessMealBySchedule(schedule)
   const chunks = getFoodTextSegments(text)
-    .flatMap((chunk) => chunk.split(/\s+с\s+(?=\d)/i))
+    .flatMap((chunk) => {
+      const norm = normalizeRu(chunk)
+      return DRINK_WORD.test(norm) && EXPLICIT_DRINK_SUGAR.test(norm) ? [chunk] : chunk.split(/\s+с\s+(?=\d)/i)
+    })
     .map((c) => c.trim())
     .filter((c) => c.length >= 2)
 
@@ -1344,11 +1548,16 @@ export function analyzeTextLocally(
     acceptsFood?: (food: FoodItem) => boolean,
     customPool?: FoodItem[],
   ) => {
-    const query = prepareSegment(chunk)
     const withSugar = !allowWithoutSugar && mentionsWithSugar(chunk)
     const withoutSugar = mentionsWithoutSugar(chunk)
+    const norm = normalizeRu(chunk)
+    const usesPan = /(?:^|\s)сковород[а-я]*(?=\s|$)/.test(norm)
+    const plainWithoutButter = /(?:^|\s)без масла(?=\s|$)/.test(norm) &&
+      /(?:^|\s)(?:хлеб|батон)[а-я]*(?=\s|$)/.test(norm) && !/(?:тост|жарен)/.test(norm)
+    const query = prepareSegment(plainWithoutButter ? norm.replace(/(?:^|\s)без масла(?=\s|$)/, ' ') : chunk)
     const compatible = (food: FoodItem) =>
       (!acceptsFood || acceptsFood(food)) &&
+      !((usesPan || plainWithoutButter) && food.id === 'bread-white-toast') &&
       !(withOil && /без масла/i.test(food.name)) &&
       !(withSugar && /без\s+сахар/i.test(food.name)) &&
       !(withoutSugar && /\bс\s+сахар/i.test(food.name))
@@ -1390,7 +1599,7 @@ export function analyzeTextLocally(
   }
 
   const pushMatchedChunk = (chunk: string, bestFood: FoodItem, bestScore: number, usedStore?: string | null, reviewNote?: string) => {
-    const { grams, note, needsReview } = parseGramsFromSegment(chunk, bestFood)
+    const { grams, note, needsReview, specified } = parseGramsFromSegment(chunk, bestFood)
     const factor = grams / 100
     const alternatives = collectFoodAlternatives(chunk, bestFood, allFoods, usedStore)
     const segProfile = analyzeWordsProfile(cleanSegmentWords(chunk))
@@ -1403,9 +1612,15 @@ export function analyzeTextLocally(
       usedStore && bestFood.stores?.includes(usedStore)
         ? [usedStore, ...bestFood.stores.filter((s) => s !== usedStore)]
         : bestFood.stores
+    const teaKind = bestFood.id === 'drink-tea'
+      ? normalizeRu(chunk).match(/(?:^|\s)(черн|зелен)ый(?=\s|$)/)?.[1]
+      : undefined
     items.push({
       foodId: bestFood.id,
-      name: bestFood.name,
+      name: teaKind === 'черн' ? 'Чай чёрный без сахара'
+        : teaKind === 'зелен' ? 'Чай зелёный без сахара'
+        : bestFood.id === 'dairy-egg-boiled' && /(?:^|\s)всмятку(?=\s|$)/i.test(chunk) ? 'Яйцо куриное всмятку'
+        : bestFood.name,
       category: bestFood.category,
       iconKey: bestFood.iconKey,
       imageUrl: bestFood.imageUrl || null,
@@ -1425,7 +1640,7 @@ export function analyzeTextLocally(
       carbs: Math.round(bestFood.carbsPer100 * factor * 10) / 10,
       fiber: Math.round(bestFood.fiberPer100 * factor * 10) / 10,
       confidence: bestScore >= 180 ? 0.94 : 0.82,
-      portionNote: reviewNote || finalNote,
+      portionNote: reviewNote && specified ? `${finalNote} · ${reviewNote}` : reviewNote || finalNote,
       alternatives,
     })
   }
@@ -1482,13 +1697,16 @@ export function analyzeTextLocally(
       if (subChunks.length < 2) return null
       // Если объём напитка (например «чай с сахаром 250 мл») оказался в конце после «с сахаром», переносим его к напитку
       if (subChunks.length === 2 && !/\d/.test(subChunks[0]) && /сахар/i.test(subChunks[1])) {
-        const volMatch = subChunks[1].match(/\b(\d+(?:[.,]\d+)?\s*мл)\b/i)
+        const volMatch = subChunks[1].match(/(?:^|\s)(\d+(?:[.,]\d+)?\s*мл)(?=\s|$)/i)
         if (volMatch) {
           subChunks = [`${subChunks[0]} ${volMatch[1]}`, subChunks[1].replace(volMatch[0], '').trim()].filter(Boolean)
         }
       }
       const withOil = mentionsAddedOil(targetChunk)
       const hasSeparateSugar = subChunks.some((sub, idx) => idx > 0 && /сахар/i.test(sub))
+      if (hasSeparateSugar && stripGramsForMatch(subChunks[0]) === 'чай') {
+        subChunks[0] = subChunks[0].replace(/^чай/i, 'чай чёрный')
+      }
       const firstMethod = analyzeWordsProfile(cleanSegmentWords(subChunks[0])).words.find((w) =>
         METHOD_STEMS.has(stemRuWord(w)),
       )
@@ -1514,6 +1732,17 @@ export function analyzeTextLocally(
     }
     const trySplitWithPreposition = () => trySplitWithPrepositionFor(chunk)
 
+    const sweetDrinkRewritten = rewriteSweetDrinkPhrase(chunk)
+    if (DRINK_WORD.test(normalizeRu(chunk)) && EXPLICIT_DRINK_SUGAR.test(normalizeRu(sweetDrinkRewritten))) {
+      const drinkParts = trySplitWithPrepositionFor(sweetDrinkRewritten)
+      if (drinkParts) {
+        for (const part of drinkParts) {
+          if (part.bestFood) pushMatchedChunk(part.sub, part.bestFood, part.bestScore, part.usedStore)
+        }
+        continue
+      }
+    }
+
     const chunkCores = new Set(analyzeWordsProfile(cleanSegmentWords(chunk)).coreStems)
     const bestBaseCores = bestFood
       ? analyzeWordsProfile(cleanSegmentWords(bestFood.name.replace(/\s*\([^)]*\)/g, ' '))).coreStems
@@ -1536,8 +1765,8 @@ export function analyzeTextLocally(
 
       const weightUnitRe = /^(?:г|гр|грамм(?:а|ов)?|мл|кг|килограмм(?:а|ов)?)$/i
       const anyUnitRe =
-        /^(?:г|гр|грамм(?:а|ов)?|мл|кг|килограмм(?:а|ов)?|шт|штук(?:и)?|кусок|куск(?:а|ов)|ломт(?:ик|ика)|тарелк(?:а|и)|порц(?:ия|ии)|стакан(?:а)?|круж(?:ка|ки)|лож(?:ка|ки|кой|ками|ек|ке|ку)|чл|стл|пач(?:ка|ки)|банк(?:а|и)|%|процент(?:а|ов)?)$/i
-      const glueRe = /^(?:ещ[её]|потом|затем|также|тоже|а)$/i
+        /^(?:г|гр|грамм(?:а|ов)?|мл|кг|килограмм(?:а|ов)?|шт|штук(?:и)?|кусок|куск(?:а|ов)|кусоч(?:ек|ка|ков)|ломт(?:ик|ика|иков)|тарелк(?:а|и|ок)|порц(?:ия|ии|ий)|стакан(?:а|ов)?|круж(?:ка|ки|ек)|лож(?:ка|ки|кой|ками|ек|ке|ку)|чл|стл|пач(?:ка|ки|ек)|банк(?:а|и|ок)|%|процент(?:а|ов)?)$/i
+      const glueRe = /^(?:ещ[её]|потом|затем|также|тоже|а|добавил[аи]?|положил[аи]?|насыпал[аи]?|налил[аи]?)$/i
       const isDrinkSeparation = (food: FoodItem) =>
         food.category === 'Напитки' && !/(?:молок|сливк|вин|пив|коньяк|водк)/i.test(food.name)
 
@@ -1557,7 +1786,8 @@ export function analyzeTextLocally(
 
       for (let i = n - 1; i >= 0; i--) {
         const firstNorm = normalizeRu(tokens[i])
-        if (!firstNorm || anyUnitRe.test(firstNorm) || STOP_WORDS_RU.has(firstNorm)) continue
+        if (!firstNorm || STOP_WORDS_RU.has(firstNorm)) continue
+        if (anyUnitRe.test(firstNorm) && (!SINGLE_SLICE.test(firstNorm) || i === n - 1)) continue
         if (i > 0 && i + 1 < n && /^\d+(?:[.,]\d+)?$/.test(firstNorm) && weightUnitRe.test(normalizeRu(tokens[i + 1]))) {
           continue
         }
@@ -1567,9 +1797,18 @@ export function analyzeTextLocally(
           const end = i + len
           const lastNorm = normalizeRu(tokens[end - 1])
           if (!lastNorm || STOP_WORDS_RU.has(lastNorm)) continue
-          if (end < n && /^\d+(?:[.,]\d+)?$/.test(lastNorm) && anyUnitRe.test(normalizeRu(tokens[end]))) continue
+          const endsWithCount = /^\d+(?:[.,]\d+)?$/.test(lastNorm) || Object.hasOwn(NUMBER_WORDS, lastNorm) || lastNorm === 'одно'
+          if (end < n && endsWithCount) {
+            const next = normalizeRu(tokens[end])
+            const startsEggPortion = /^(?:(?:курин|жарен|варен|отварен)\S*\s+)*(?:яйцо|яйца|яиц)(?=\s|$)/
+              .test(normalizeRu(tokens.slice(end, end + 4).join(' ')))
+            if (anyUnitRe.test(next) || startsEggPortion) continue
+          }
+          if (end < n && /^(?:кусоч|куск|кусок|ломт)/.test(lastNorm) &&
+            /^(?:(?:ржан|пшеничн|бел|черн|жарен)\S*\s+)*(?:хлеба|батона|тоста|мяса|колбасы)(?=\s|$)/
+              .test(normalizeRu(tokens.slice(end, end + 4).join(' ')))) continue
 
-          const sub = tokens.slice(i, end).join(' ')
+          const sub = normalizeFriedEggPhrase(tokens.slice(i, end).join(' '))
           if (i > 0 && METHOD_STEMS.has(stemRuWord(firstNorm)) && /(?:^|\s)(?:с|со|на|без)\s+(?:[а-яё]+\s+){0,2}(?:масл|сал)/i.test(normalizeRu(sub))) {
             continue
           }
@@ -1579,7 +1818,9 @@ export function analyzeTextLocally(
 
           let curPart: DpHit | null = null
           const hit = findBestForChunk(sub, chunkStore, mentionsAddedOil(sub), false, undefined, chunkPool)
-          if (hit.bestFood && hit.bestScore >= 165 && hit.bestCoverage >= 0.9 && preservesFoodTraits(sub, [hit.bestFood.name])) {
+          const normSub = normalizeRu(sub)
+          const isDrinkWithSugar = DRINK_WORD.test(normSub) && EXPLICIT_DRINK_SUGAR.test(normSub)
+          if (!isDrinkWithSugar && hit.bestFood && hit.bestScore >= 165 && hit.bestCoverage >= 0.9 && preservesFoodTraits(sub, [hit.bestFood.name])) {
             curPart = {
               foods: [{ sub, bestFood: hit.bestFood, bestScore: hit.bestScore, usedStore: hit.usedStore }],
               score: hit.bestScore,
@@ -1641,7 +1882,6 @@ export function analyzeTextLocally(
       return null
     }
 
-    const sweetDrinkRewritten = rewriteSweetDrinkPhrase(chunk)
     if (bestFood && bestScore >= 165 && bestCoverage >= 0.9) {
       const splitSubs = hasWithPreposition && hasExtraIngredient ? trySplitWithPreposition() : null
       if (splitSubs) {
@@ -1652,7 +1892,8 @@ export function analyzeTextLocally(
         pushMatchedChunk(chunk, bestFood, bestScore, usedStore)
       }
     } else if (hasWithPreposition) {
-      const strongSubs = trySplitWithPreposition()
+      const strongSubs =
+        trySplitWithPreposition() || (sweetDrinkRewritten !== chunk ? trySplitWithPrepositionFor(sweetDrinkRewritten) : null)
       if (strongSubs) {
         for (const h of strongSubs) {
           if (h.bestFood) pushMatchedChunk(h.sub, h.bestFood, h.bestScore, h.usedStore)

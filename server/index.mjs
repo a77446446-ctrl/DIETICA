@@ -395,15 +395,17 @@ async function handleApi(req, res, urlObj) {
   }
 
   if (pathname === '/api/auth/session' && method === 'GET') {
-    const [initialized, settings] = await Promise.all([isAdminInitialized(), loadAppSettings()])
-    const maxCfg = maxMode ? publicMaxConfig(settings) : { enabled: false, launchUrl: null }
+    const [initialized, maxConfig] = await Promise.all([
+      isAdminInitialized(),
+      maxMode ? loadAppSettings().then(publicMaxConfig) : null,
+    ])
     const webSession = !maxMode ? getWebUserSession(req) : null
     const effectiveUserId = webSession?.userId || getLocalDevUserId(req)
     const userState = effectiveUserId ? await loadUserState(effectiveUserId) : null
     return sendJson(res, 200, {
       adminInitialized: initialized,
       maxMode,
-      launchUrl: maxCfg.launchUrl,
+      launchUrl: maxConfig?.launchUrl || null,
       authenticated: Boolean(userState),
       user: userState
         ? { id: userState.userId, username: userState.username, displayName: userState.profile.name }
