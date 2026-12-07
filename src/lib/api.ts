@@ -209,6 +209,15 @@ export const api = {
     imageBase64?: string
     text?: string
     history?: Array<{ role: 'user' | 'assistant'; text?: string; imageBase64?: string }>
+    currentItems?: Array<{
+      foodId?: string
+      name: string
+      grams: number
+      kcalPer100?: number
+      proteinPer100?: number
+      fatPer100?: number
+      carbsPer100?: number
+    }>
     mealHint?: MealType
     localHour?: number
     localMinutes?: number

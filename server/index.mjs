@@ -1016,15 +1016,19 @@ async function handleApi(req, res, urlObj) {
     }
     const hasImage = Boolean(body.imageBase64 && String(body.imageBase64).startsWith('data:image/'))
     const hasHistory = Array.isArray(body.history) && body.history.length > 0
-    const initialText = hasHistory ? body.history.find((turn) => turn?.role === 'user')?.text || '' : ''
+    const hasCurrentItems = Array.isArray(body.currentItems) && body.currentItems.length > 0
+    const isClarificationTurn = hasHistory || hasCurrentItems
+    const currentNames = hasCurrentItems
+      ? body.currentItems.map((it) => String(it?.name || '').trim()).filter(Boolean).join(' ')
+      : ''
     const groundingOptions = {
       hasImage,
       mealHint: body.mealHint,
       localHour: body.localHour,
       localMinutes: body.localMinutes,
-      text: [initialText, body.text].filter(Boolean).join(' '),
+      text: String(body.text || '').trim(),
     }
-    if (!hasImage) {
+    if (!hasImage && !isClarificationTurn) {
       const referenceMatch = matchTextWithFoodReferences(userState, groundingOptions.text, body.mealHint)
       if (referenceMatch) return sendJson(res, 200, referenceMatch)
     }
@@ -1070,8 +1074,9 @@ async function handleApi(req, res, urlObj) {
       profile: userState.profile,
       diary: userState.diary,
     }
-    const catalogHints = groundingOptions.text
-      ? await findCatalogHintsForPrompt(userState, groundingOptions.text, 25)
+    const hintsQuery = [currentNames, groundingOptions.text].filter(Boolean).join(' ')
+    const catalogHints = hintsQuery
+      ? await findCatalogHintsForPrompt(userState, hintsQuery, 30)
       : []
 
     try {

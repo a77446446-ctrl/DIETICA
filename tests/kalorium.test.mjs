@@ -765,6 +765,34 @@ test('Картошка жареная с мясом даёт картофель 
     assert.equal(potatoSaloAi.result.items[0].estimateSource, 'assistant')
     assert.equal(potatoSaloAi.result.items[0].kcal, 539)
     assert.equal(canAutoLogFood(potatoSaloAi.result, undefined, 0.7), false)
+
+    // Уточнение к уже выбранному составу (овсянка + добавка масла) передаёт актуальный список и сохраняет кашу
+    globalThis.fetch = async (_url, opts) => {
+      const body = JSON.parse(opts.body)
+      assert.match(body.messages[0].content, /Текущий актуальный состав.*Овсянка.*250 г/i)
+      return completion(body.model, {
+        mealType: 'breakfast',
+        needsClarification: false,
+        confidence: 0.92,
+        items: [
+          { name: 'Овсянка (каша овсяная на воде)', grams: 250, confidence: 0.92 },
+          { name: 'Масло сливочное', grams: 10, confidence: 0.92 },
+        ],
+      })
+    }
+    const clarifyOatmeal = await request('POST', '/api/ai/analyze-food', {
+      text: 'плюс масло сливочное 10 г',
+      currentItems: [{ name: 'Овсянка (каша овсяная на воде)', grams: 250 }],
+      history: [
+        { role: 'user', text: 'каша овсяная без масла' },
+        { role: 'assistant', text: 'Овсянка (каша овсяная на воде), 250 г' },
+      ],
+    }, { cookie: userCookie })
+    assert.equal(clarifyOatmeal.status, 200)
+    assert.equal(clarifyOatmeal.result.needsClarification, false)
+    assert.equal(clarifyOatmeal.result.items.length, 2)
+    assert.match(clarifyOatmeal.result.items[0].name, /Овсян/i)
+    assert.match(clarifyOatmeal.result.items[1].name, /Масло/)
   } finally {
     globalThis.fetch = providerFetch
   }

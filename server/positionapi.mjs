@@ -717,7 +717,7 @@ function guessMealBySchedule(schedule, localMinutes, localHour) {
 }
 
 export async function analyzeFoodWithPositionApi(db, payload, catalogHints = []) {
-  const { imageBase64, text, history = [], mealHint, localHour, localMinutes } = payload
+  const { imageBase64, text, history = [], currentItems = [], mealHint, localHour, localMinutes } = payload
   const hasImage = Boolean(imageBase64 && typeof imageBase64 === 'string' && imageBase64.startsWith('data:image'))
   const availableModels = db.tokenStats?.availableModels || []
   const kind = hasImage ? 'vision' : 'text'
@@ -728,6 +728,16 @@ export async function analyzeFoodWithPositionApi(db, payload, catalogHints = [])
   )
   const schedule = db.profile?.mealSchedule
   const fallbackMeal = mealHint || guessMealBySchedule(schedule, localMinutes, localHour)
+  const currentListSummary = Array.isArray(currentItems) && currentItems.length > 0
+    ? currentItems
+        .filter((it) => it && typeof it.name === 'string' && it.name.trim())
+        .slice(0, 25)
+        .map((it) => `${it.name.trim()} (${Math.max(1, Math.round(Number(it.grams || 100)))} г)`)
+        .join('; ')
+    : ''
+  const currentItemsBlock = currentListSummary
+    ? `\nТекущий актуальный состав у пользователя: ${currentListSummary}.\nПользователь прислал уточнение или добавку именно к этим блюдам: сохрани существующие позиции и их вес, обнови только то, что просит пользователь (способ приготовления, жидкость/масло, вес) и/или добавь к этому составу новые компоненты.`
+    : ''
   const photoInstructions = hasImage ? `
 Просмотри всю фотографию, включая края. Сначала учти основные продукты, затем гарниры и напитки.
 Каждый визуально различимый вид или отдельную группу еды верни отдельной строкой. Одинаковые кусочки в одной группе считай одной порцией.
@@ -752,7 +762,7 @@ export async function analyzeFoodWithPositionApi(db, payload, catalogHints = [])
 Если видна этикетка, используй название и бренд с упаковки.
 Перечисли все основные блюда и компоненты. Учитывай последние уточнения пользователя о составе и весе.
 Если пользователь исправляет одну позицию из предыдущего результата, верни весь обновлённый список и сохрани остальные позиции.
-Укажи needsClarification=true, если компонент совсем не распознан или состав неоднозначен.${hintsBlock}${photoInstructions}`
+Укажи needsClarification=true, если компонент совсем не распознан или состав неоднозначен.${currentItemsBlock}${hintsBlock}${photoInstructions}`
 
   const messages = [{ role: 'system', content: systemPrompt }]
 

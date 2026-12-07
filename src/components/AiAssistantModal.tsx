@@ -106,7 +106,10 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
   const [cameraActive, setCameraActive] = useState(false)
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment')
   const [cameraError, setCameraError] = useState('')
-  const [listening, setListening] = useState(false)
+  const [listeningTarget, setListeningTarget] = useState<'main' | 'clarify' | null>(null)
+  const listening = listeningTarget !== null
+  const mainListening = listeningTarget === 'main'
+  const clarifyListening = listeningTarget === 'clarify'
   const [speechSupported, setSpeechSupported] = useState(false)
   const [barcodeDetectorSupported, setBarcodeDetectorSupported] = useState(false)
   const [secureContextOk, setSecureContextOk] = useState(true)
@@ -355,7 +358,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     } catch {
       // ignore
     }
-    setListening(false)
+    setListeningTarget(null)
     stopAudioMeter()
   }
 
@@ -379,7 +382,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     rec.interimResults = true
     rec.continuous = false
     recognitionRef.current = rec
-    setListening(true)
+    setListeningTarget(target)
     void startAudioMeter()
 
     let finalTranscript = ''
@@ -397,11 +400,11 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
       else setClarifyInput(combined)
     }
     rec.onerror = () => {
-      setListening(false)
+      setListeningTarget(null)
       stopAudioMeter()
     }
     rec.onend = () => {
-      setListening(false)
+      setListeningTarget(null)
       stopAudioMeter()
       const spoken = finalTranscript.trim()
       if (spoken && target === 'main') {
@@ -413,7 +416,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     try {
       rec.start()
     } catch {
-      setListening(false)
+      setListeningTarget(null)
       stopAudioMeter()
     }
   }
@@ -474,10 +477,47 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     const localMinutes = currentNow.getHours() * 60 + currentNow.getMinutes()
     const sourceKind: DiaryEntry['source'] = imageToSend ? 'camera' : mode === 'voice' ? 'voice' : 'text'
 
-    const continueAi = opts.isClarification && result
+    const continueAi = opts.isClarification && result && aiStatus.configured
     const useAi = Boolean(opts.forceAi || continueAi || (aiStatus.configured && imageToSend))
     if (queryText && (!opts.isClarification || !useAi)) {
       setLastQueryText(queryText)
+    }
+
+    const baseDrafts = opts.isClarification ? draftItems : []
+    const liveSummary = baseDrafts.length > 0
+      ? `Текущий состав в карточках: ${baseDrafts.map((it) => `${it.name}, ${it.grams} г`).join('; ')}`
+      : ''
+    const effectiveHistory: HistoryTurn[] = opts.isClarification
+      ? [
+          ...history.slice(-4),
+          ...(liveSummary ? [{ role: 'assistant' as const, text: liveSummary }] : []),
+        ]
+      : []
+
+    const mergeClarifyIntoDrafts = (localRes: AnalyzeFoodResponse): AnalyzeFoodResponse => {
+      if (!opts.isClarification || baseDrafts.length === 0) return localRes
+      if (localRes.items.length === 0) {
+        return {
+          ...localRes,
+          items: baseDrafts,
+          needsClarification: true,
+        }
+      }
+      const merged = [...baseDrafts]
+      for (const nextItem of localRes.items) {
+        const existingIdx = merged.findIndex(
+          (cur) =>
+            (nextItem.foodId && cur.foodId === nextItem.foodId) ||
+            cur.name.toLowerCase() === nextItem.name.toLowerCase(),
+        )
+        if (existingIdx !== -1) merged[existingIdx] = nextItem
+        else merged.push(nextItem)
+      }
+      return {
+        ...localRes,
+        items: merged,
+        allSegmentsMatched: localRes.allSegmentsMatched && merged.length > 0,
+      }
     }
 
     const sameDraft = opts.isClarification || opts.forceAi || (!imageToSend && queryText === lastQueryText)
@@ -496,7 +536,18 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
           response = await api.analyzeFood({
             imageBase64: imageToSend,
             text: queryText,
-            history: opts.isClarification ? history : [],
+            history: effectiveHistory,
+            currentItems: baseDrafts.length > 0
+              ? baseDrafts.map((it) => ({
+                  foodId: it.foodId,
+                  name: it.name,
+                  grams: it.grams,
+                  kcalPer100: it.kcalPer100,
+                  proteinPer100: it.proteinPer100,
+                  fatPer100: it.fatPer100,
+                  carbsPer100: it.carbsPer100,
+                }))
+              : undefined,
             mealHint: explicitMeal,
             localHour: currentNow.getHours(),
             localMinutes,
@@ -509,10 +560,11 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
             } catch {
               localRes = analyzeTextLocally(queryText, allFoods, explicitMeal, schedule)
             }
+            const resolvedLocal = mergeClarifyIntoDrafts(localRes)
             response = {
-              ...localRes,
+              ...resolvedLocal,
               needsClarification: true,
-              clarificationQuestion: localRes.allSegmentsMatched
+              clarificationQuestion: resolvedLocal.allSegmentsMatched
                 ? imageToSend
                   ? 'Фото не удалось распознать. Проверьте блюда и порции, подобранные по подписи.'
                   : 'Ассистент временно недоступен. Проверьте блюда и порции, подобранные по базе, перед сохранением.'
@@ -528,11 +580,13 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
             'Ассистент «Диетика» на данный момент ограничен в работе. Повторите попытку позже или введите название блюда вручную, чтобы подобрать данные из базы.',
           )
         }
+        let localRes: AnalyzeFoodResponse
         try {
-          response = await api.matchTextCatalog(queryText, explicitMeal)
+          localRes = await api.matchTextCatalog(queryText, explicitMeal)
         } catch {
-          response = analyzeTextLocally(queryText, allFoods, explicitMeal, schedule)
+          localRes = analyzeTextLocally(queryText, allFoods, explicitMeal, schedule)
         }
+        response = mergeClarifyIntoDrafts(localRes)
         if (imageToSend) {
           response.needsClarification = true
           if (response.allSegmentsMatched) {
@@ -1189,8 +1243,8 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
               <div
                 className="assistant-voice-stage text-center rounded-2xl border transition-colors"
                 style={{
-                  background: listening ? 'var(--accent-soft)' : 'var(--input-bg)',
-                  borderColor: listening ? 'var(--accent-1)' : 'var(--glass-border)',
+                  background: mainListening ? 'var(--accent-soft)' : 'var(--input-bg)',
+                  borderColor: mainListening ? 'var(--accent-1)' : 'var(--glass-border)',
                 }}
               >
                 <button
@@ -1198,7 +1252,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                   disabled={!speechSupported || !secureContextOk}
                   onClick={() => startVoiceDictation('main')}
                   className={`assistant-mic mx-auto flex items-center justify-center text-white transition ${
-                    listening
+                    mainListening
                       ? 'bg-[var(--c-danger)] mic-pulse'
                       : !speechSupported || !secureContextOk
                         ? 'icon-btn opacity-45 cursor-not-allowed'
@@ -1209,12 +1263,12 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                       ? 'Микрофон требует HTTPS'
                       : !speechSupported
                         ? 'Голосовой ввод не поддерживается этим браузером'
-                        : listening
+                        : mainListening
                           ? 'Остановить запись'
                           : 'Включить микрофон'
                   }
                 >
-                  {listening ? (
+                  {mainListening ? (
                     <KaloriumIcon name="ostanovit-mikrofon" className="w-6 h-6" />
                   ) : (
                     <KaloriumIcon name="golos" className="w-7 h-7" variant="on-accent" />
@@ -1222,21 +1276,21 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                 </button>
 
                 {/* Живая звуковая волна */}
-                <div className={`waveform ${listening ? 'listening' : ''} ${listening && !hasLiveMeter ? 'idle-pulse' : ''}`}>
+                <div className={`waveform ${mainListening ? 'listening' : ''} ${mainListening && !hasLiveMeter ? 'idle-pulse' : ''}`}>
                   {barLevels.map((h, i) => (
                     <span
                       key={i}
                       className="wave-bar"
                       style={{
-                        height: listening ? (hasLiveMeter ? `${h}px` : undefined) : '10px',
-                        opacity: listening ? (soundActive ? 1 : 0.65) : 0.35,
+                        height: mainListening ? (hasLiveMeter ? `${h}px` : undefined) : '10px',
+                        opacity: mainListening ? (soundActive ? 1 : 0.65) : 0.35,
                       }}
                     />
                   ))}
                 </div>
 
                 <div className="text-sm font-bold text-[var(--text-primary)]">
-                  {listening
+                  {mainListening
                     ? soundActive
                       ? 'Слышу вас — распознаю речь...'
                       : 'Слушаю... Начните говорить'
@@ -1247,7 +1301,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                         : 'Голос не поддерживается в этом браузере — введите текстом ниже'}
                 </div>
 
-                {listening && (
+                {mainListening && (
                   <div className="mt-1.5 inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-[var(--input-bg)] border border-[var(--glass-border)]">
                     <span
                       className="dot"
@@ -1762,7 +1816,10 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                       {item.alternatives && item.alternatives.length > 1 && (
                         <details className="assistant-alternatives">
                           <summary>
-                            <span>Уточнить продукт <span className="assistant-alternative-count">{item.alternatives.length}</span></span>
+                            <span className="assistant-alternatives-title">
+                              <span>Уточнить продукт</span>
+                              <span className="assistant-alternative-count">{item.alternatives.length} вар.</span>
+                            </span>
                             <KaloriumIcon name="raskryt" className="w-4 h-4 shrink-0" />
                           </summary>
                           <p className="assistant-alternatives-note">Выберите замену для этой позиции · КБЖУ на 100 г</p>
@@ -1810,46 +1867,78 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
               )}
 
               {/* Уточнение */}
-              <div className="pt-3 border-t border-[var(--glass-border)] space-y-2">
+              <div className={`assistant-clarify-box pt-3 border-t border-[var(--glass-border)] space-y-2 ${clarifyListening ? 'is-listening' : ''}`}>
                 {isPhoto && draftItems.length > 0 && (
                   <p className="text-[11px] text-[var(--text-secondary)]">
                     КБЖУ и вес по фото приблизительны. Если нужно, поправьте вес или уточните продукт в его карточке.
                   </p>
                 )}
                 <div className="text-[11px] font-medium text-[var(--text-muted)]">
-                  {aiStatus.configured
-                    ? 'Уточнить словами или голосом (вес, соус, способ приготовления):'
-                    : 'Уточнить название, вес или добавить ещё блюдо словами / голосом:'}
+                  {draftItems.length > 0
+                    ? 'Уточнить состав или добавить к этим блюдам (вес, соус, способ):'
+                    : aiStatus.configured
+                      ? 'Уточнить словами или голосом (вес, соус, способ приготовления):'
+                      : 'Уточнить название, вес или добавить ещё блюдо словами / голосом:'}
                 </div>
-                <div className="flex gap-2">
+                {clarifyListening && (
+                  <div className="assistant-clarify-recording" role="status" aria-live="polite">
+                    <span className={`dot ${soundActive ? 'is-active' : ''}`} />
+                    <span className="assistant-clarify-recording-label">
+                      {soundActive ? 'Слышу вас — распознаю уточнение…' : 'Идёт запись — продиктуйте уточнение…'}
+                    </span>
+                    <div className={`waveform compact listening ${!hasLiveMeter ? 'idle-pulse' : ''}`} aria-hidden="true">
+                      {barLevels.slice(0, 6).map((h, i) => (
+                        <span
+                          key={i}
+                          className="wave-bar"
+                          style={{
+                            height: hasLiveMeter ? `${Math.max(5, Math.round(h * 0.52))}px` : undefined,
+                            opacity: soundActive ? 1 : 0.72,
+                          }}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                )}
+                <div className="assistant-clarify-row">
                   {speechSupported && (
                     <button
                       type="button"
+                      disabled={!secureContextOk}
                       onClick={() => startVoiceDictation('clarify')}
-                      className={`icon-btn ${listening ? 'bg-[var(--c-danger)] text-white border-transparent' : ''}`}
-                      title="Уточнить голосом"
+                      className={`icon-btn assistant-clarify-mic ${
+                        clarifyListening
+                          ? 'bg-[var(--c-danger)] text-white border-transparent mic-pulse'
+                          : !secureContextOk
+                            ? 'opacity-45 cursor-not-allowed'
+                            : ''
+                      }`}
+                      title={!secureContextOk ? 'Микрофон требует HTTPS' : clarifyListening ? 'Остановить запись' : 'Уточнить голосом'}
+                      aria-label={clarifyListening ? 'Остановить запись' : 'Уточнить голосом'}
                     >
-                      <KaloriumIcon name="nadiktovat" className="w-[18px] h-[18px]" />
+                      <KaloriumIcon name={clarifyListening ? 'ostanovit-mikrofon' : 'nadiktovat'} className="w-[18px] h-[18px]" />
                     </button>
                   )}
-                  <input
-                    ref={clarifyField}
-                    type="text"
-                    name="kalorium-clarify-input"
-                    autoComplete="off"
-                    value={clarifyInput}
-                    onChange={(e) => setClarifyInput(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') void handleClarifySubmit()
-                    }}
-                    placeholder={result.isLocalFallback ? 'Например, курица гриль 250 г' : 'Уточните состав или вес порции'}
-                    className="bio-input min-w-0 flex-1 py-2 text-xs"
-                  />
+                  <div className={`assistant-clarify-input-wrap ${clarifyListening ? 'is-listening' : ''}`}>
+                    <input
+                      ref={clarifyField}
+                      type="text"
+                      name="kalorium-clarify-input"
+                      autoComplete="off"
+                      value={clarifyInput}
+                      onChange={(e) => setClarifyInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') void handleClarifySubmit()
+                      }}
+                      placeholder={clarifyListening ? 'Говорите…' : draftItems.length > 0 ? 'Напр.: на воде, +10 г масла' : 'Вес, способ или добавка…'}
+                      className="bio-input assistant-clarify-input"
+                    />
+                  </div>
                   <button
                     type="button"
                     disabled={loading || !clarifyInput.trim()}
                     onClick={() => void handleClarifySubmit()}
-                    className="pill-btn shrink-0 px-4"
+                    className="pill-btn assistant-clarify-submit"
                   >
                     Уточнить
                   </button>
