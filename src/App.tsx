@@ -683,63 +683,69 @@ export function App() {
               </button>
             </div>
 
-            <form
-              className="omni-bar glass"
-              onSubmit={(event) => {
-                event.preventDefault()
-                handleOmniSubmit()
-              }}
-            >
-              <label className="omni-label" htmlFor="dietica-food-quick-entry">Что вы съели?</label>
-              <input
-                type="text"
-                name="dietica-food-quick-entry"
-                id="dietica-food-quick-entry"
-                autoComplete="off"
-                autoCorrect="off"
-                spellCheck={false}
-                data-lpignore="true"
-                data-form-type="other"
-                enterKeyHint="done"
-                value={omniText}
-                onChange={(e) => setOmniText(e.target.value)}
-                placeholder="Например, омлет 150 г"
-                className="omni-input"
-              />
+            <div className="omni-shell glass">
               <div className="omni-actions" role="group" aria-label="Способ добавления еды">
                 <button
                   type="button"
                   onClick={() => handleOpenAi('voice', undefined, undefined, true)}
-                  className="icon-btn"
+                  className="icon-btn omni-action-btn omni-voice"
                   title="Надиктовать голосом"
                   aria-label="Надиктовать голосом"
                 >
                   <KaloriumIcon name="nadiktovat" className="omni-action-icon" />
+                  <span className="omni-action-label">Голос</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => handleOpenAi('camera')}
-                  className="icon-btn omni-photo"
+                  className="icon-btn omni-action-btn omni-photo"
                   title="Добавить фото еды"
                   aria-label="Добавить фото еды"
                 >
                   <KaloriumIcon name="kamera" className="omni-action-icon" />
+                  <span className="omni-action-label">Камера</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => handleOpenAi('barcode')}
-                  className="icon-btn"
+                  className="icon-btn omni-action-btn omni-barcode"
                   title="Сканировать штрихкод"
                   aria-label="Сканировать штрихкод"
                 >
                   <KaloriumIcon name="shtrihkod" className="omni-action-icon" />
+                  <span className="omni-action-label">Штрихкод</span>
                 </button>
               </div>
-              <button type="submit" disabled={!omniText.trim()} className="icon-btn primary omni-submit">
-                <KaloriumIcon name="svoy-produkt" className="w-4 h-4" variant="on-accent" />
-                Добавить
-              </button>
-            </form>
+
+              <form
+                className="omni-bar"
+                onSubmit={(event) => {
+                  event.preventDefault()
+                  handleOmniSubmit()
+                }}
+              >
+                <label className="omni-label" htmlFor="dietica-food-quick-entry">Что вы съели?</label>
+                <input
+                  type="text"
+                  name="dietica-food-quick-entry"
+                  id="dietica-food-quick-entry"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  data-lpignore="true"
+                  data-form-type="other"
+                  enterKeyHint="done"
+                  value={omniText}
+                  onChange={(e) => setOmniText(e.target.value)}
+                  placeholder="Например, омлет 150 г"
+                  className="omni-input"
+                />
+                <button type="submit" disabled={!omniText.trim()} className="icon-btn primary omni-submit">
+                  <KaloriumIcon name="svoy-produkt" className="w-4 h-4" variant="on-accent" />
+                  Добавить
+                </button>
+              </form>
+            </div>
 
             <div className="date-pill glass">
               <button
