@@ -688,6 +688,15 @@ test('Картошка жареная с мясом даёт картофель 
     'Для жареного мяса должны предлагаться говядина и свинина в уточнении',
   )
 
+  const friedMeat = await request('POST', '/api/foods/match-text', { text: 'мясо жареное' }, { cookie: userCookie })
+  assert.equal(friedMeat.status, 200)
+  assert.equal(friedMeat.result.allSegmentsMatched, true)
+  assert.equal(friedMeat.result.items[0].foodId, 'meat-generic-fried')
+  const meatAlts = friedMeat.result.items[0].alternatives || []
+  assert.ok(meatAlts.some((alt) => alt.foodId === 'meat-pork-fried'))
+  assert.ok(meatAlts.some((alt) => alt.foodId === 'meat-beef-fried'))
+  assert.ok(meatAlts.every((alt) => !/чебурек|блинчик|бургер|печен/i.test(alt.name)))
+
   const potatoMushrooms = await request('POST', '/api/foods/match-text', { text: 'картошка жареная с грибами' }, { cookie: userCookie })
   assert.equal(potatoMushrooms.status, 200)
   assert.equal(potatoMushrooms.result.allSegmentsMatched, true)

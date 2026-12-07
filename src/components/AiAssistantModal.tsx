@@ -494,6 +494,111 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
         ]
       : []
 
+    const trySwapAlternativeFromText = (): AnalyzeFoodResponse | null => {
+      if (!opts.isClarification || imageToSend || baseDrafts.length === 0) return null
+      if (/^(?:с|со|и|плюс|добав\S*|ещ[её])\s+/i.test(queryText)) return null
+      const normText = queryText.toLowerCase().replace(/ё/g, 'е').replace(/^(?:из|на|в|по)\s+/i, '').trim()
+      const gramOverrideMatch = normText.match(/(\d+(?:[.,]\d+)?)\s*(?:г|гр|грамм\S*|мл)(?=\s|$)/i)
+      const cleanedWords = normText
+        .replace(/\d+(?:[.,]\d+)?\s*(?:г|гр|грамм\S*|мл)\b/gi, ' ')
+        .replace(/[^a-zа-я0-9\s-]/gi, ' ')
+        .split(/\s+/)
+        .filter((w) => w.length >= 3)
+      if (cleanedWords.length === 0) return null
+
+      let swappedIdx = -1
+      let chosenAlt: FoodAlternativeOption | null = null
+      let bestAltScore = 0
+      baseDrafts.forEach((draft, idx) => {
+        if (!draft.alternatives || draft.alternatives.length < 2) return
+        for (const alt of draft.alternatives) {
+          if (alt.foodId && alt.foodId === draft.foodId) continue
+          const hay = `${alt.name} ${alt.label}`.toLowerCase().replace(/ё/g, 'е')
+          const hits = cleanedWords.filter((w) => {
+            const stem = w.length > 4 ? w.slice(0, -1) : w
+            return hay.includes(stem)
+          })
+          if (hits.length === cleanedWords.length) {
+            const score = (draft.foodId?.startsWith('meat-generic') ? 100 : 0) + hits.length * 10 - hay.length * 0.05
+            if (score > bestAltScore) {
+              bestAltScore = score
+              swappedIdx = idx
+              chosenAlt = alt
+            }
+          }
+        }
+      })
+      if (swappedIdx === -1 || !chosenAlt) return null
+
+      const alt = chosenAlt as FoodAlternativeOption
+      const updated = baseDrafts.map((item, i) => {
+        if (i !== swappedIdx) return item
+        const grams = gramOverrideMatch
+          ? Math.max(1, Math.round(Number(gramOverrideMatch[1].replace(',', '.'))))
+          : item.grams || alt.defaultGrams || 100
+        const f = grams / 100
+        return {
+          ...item,
+          foodId: alt.foodId,
+          name: alt.name,
+          category: alt.category,
+          iconKey: alt.iconKey,
+          imageUrl: alt.imageUrl ?? null,
+          brand: alt.brand,
+          stores: alt.stores,
+          estimateSource: undefined,
+          nutritionReference: alt.nutritionReference,
+          isNewReference: Boolean(alt.nutritionReference && !allFoods.some((food) => food.id === alt.foodId)),
+          kcalPer100: alt.kcalPer100,
+          proteinPer100: alt.proteinPer100,
+          fatPer100: alt.fatPer100,
+          carbsPer100: alt.carbsPer100,
+          fiberPer100: alt.fiberPer100,
+          kcal: Math.round(alt.kcalPer100 * f),
+          protein: Math.round(alt.proteinPer100 * f * 10) / 10,
+          fat: Math.round(alt.fatPer100 * f * 10) / 10,
+          carbs: Math.round(alt.carbsPer100 * f * 10) / 10,
+          fiber: Math.round(alt.fiberPer100 * f * 10) / 10,
+          confidence: 0.94,
+          portionNote: 'Заменено по вашему уточнению',
+        }
+      })
+      return {
+        mealType: chosenMeal,
+        confidence: 0.94,
+        needsClarification: false,
+        clarificationQuestion: '',
+        summary: 'Уточнённая позиция заменена на вариант из каталога.',
+        items: updated,
+        unresolvedItems: [],
+        allSegmentsMatched: true,
+      }
+    }
+
+    const resolveLocalClarify = async (): Promise<AnalyzeFoodResponse> => {
+      const strippedAdd = queryText.replace(/^(?:с|со|и|плюс|добав\S*|ещ[её])\s+/i, '').trim()
+      const hasFriedInDrafts = baseDrafts.some((it) => /жарен/i.test(it.name))
+      const hasMethodInQuery = /(?:жарен|вар[её]н|отвар|туш[её]н|запеч|печ[её]н|гриль|паров|сыр|свеж)/i.test(strippedAdd)
+      const candidates =
+        opts.isClarification && hasFriedInDrafts && !hasMethodInQuery && strippedAdd.length >= 3
+          ? [`${strippedAdd} жареная`, strippedAdd]
+          : [queryText]
+      for (const candidateQuery of candidates) {
+        try {
+          const hit = await api.matchTextCatalog(candidateQuery, explicitMeal)
+          if (hit.allSegmentsMatched && hit.items.length > 0) return hit
+        } catch {
+          const hit = analyzeTextLocally(candidateQuery, allFoods, explicitMeal, schedule)
+          if (hit.allSegmentsMatched && hit.items.length > 0) return hit
+        }
+      }
+      try {
+        return await api.matchTextCatalog(queryText, explicitMeal)
+      } catch {
+        return analyzeTextLocally(queryText, allFoods, explicitMeal, schedule)
+      }
+    }
+
     const mergeClarifyIntoDrafts = (localRes: AnalyzeFoodResponse): AnalyzeFoodResponse => {
       if (!opts.isClarification || baseDrafts.length === 0) return localRes
       if (localRes.items.length === 0) {
@@ -529,9 +634,9 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     setManualSaved(false)
 
     try {
-      let response: AnalyzeFoodResponse | null = null
+      let response: AnalyzeFoodResponse | null = trySwapAlternativeFromText()
 
-      if (useAi) {
+      if (!response && useAi) {
         try {
           response = await api.analyzeFood({
             imageBase64: imageToSend,
@@ -554,12 +659,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
           })
         } catch (aiErr) {
           if (queryText) {
-            let localRes: AnalyzeFoodResponse
-            try {
-              localRes = await api.matchTextCatalog(queryText, explicitMeal)
-            } catch {
-              localRes = analyzeTextLocally(queryText, allFoods, explicitMeal, schedule)
-            }
+            const localRes = await resolveLocalClarify()
             const resolvedLocal = mergeClarifyIntoDrafts(localRes)
             response = {
               ...resolvedLocal,
@@ -574,18 +674,13 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
             throw aiErr
           }
         }
-      } else {
+      } else if (!response) {
         if (imageToSend && !queryText) {
           throw new Error(
             'Ассистент «Диетика» на данный момент ограничен в работе. Повторите попытку позже или введите название блюда вручную, чтобы подобрать данные из базы.',
           )
         }
-        let localRes: AnalyzeFoodResponse
-        try {
-          localRes = await api.matchTextCatalog(queryText, explicitMeal)
-        } catch {
-          localRes = analyzeTextLocally(queryText, allFoods, explicitMeal, schedule)
-        }
+        const localRes = await resolveLocalClarify()
         response = mergeClarifyIntoDrafts(localRes)
         if (imageToSend) {
           response.needsClarification = true

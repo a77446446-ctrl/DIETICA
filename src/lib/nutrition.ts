@@ -1016,22 +1016,28 @@ function collectFoodAlternatives(
 
     // Проверяем совпадение основы блюда (или явного синонима при том же мясе, напр. рулька <-> свиная ножка)
     const allCandStems = new Set([...baseNameProf.coreStems, ...synonymCores])
+    const isMeatNonCut = /(?:печен|сердц|желуд|почк|ливер|язык|блин|чебурек|бургер|пирож|пельмен|варен|шаурм|люля|шашлык|соус|терияки)/i.test(food.name)
     const isGenericMeatMatch =
       anchorCore === 'мяс' &&
       bestFood.category === 'Мясо и птица' &&
       food.id.startsWith('meat-') &&
       !food.brand &&
       !(food.stores && food.stores.length) &&
-      !/(?:шашлык|люля|соус|терияки)/i.test(food.name) &&
+      !isMeatNonCut &&
       (segProfile.methodStems.length === 0 || segProfile.methodStems.some((ms) => nameProf.methodStems.includes(ms)))
+    const namePrepHead = normalizeRu(baseWithoutParens).match(/^(.+?)\s+(?:с|со|под|над|на|в|во|из|к)\s+(.+)$/)
+    const anchorInPrepHead = !namePrepHead || analyzeWordsProfile(matchWords(namePrepHead[1])).coreStems.includes(anchorCore || '')
     const primaryMatches =
       isGenericMeatMatch ||
-      (anchorCore && baseNameProf.coreStems[0] === anchorCore) ||
-      (segProfile.coreStems.length > 0 &&
-        segProfile.coreStems.every((cs) => allCandStems.has(cs)) &&
-        (!anchorCore || baseNameProf.coreStems.includes(anchorCore)))
+      (anchorInPrepHead && (
+        (anchorCore && baseNameProf.coreStems[0] === anchorCore) ||
+        (segProfile.coreStems.length > 0 &&
+          segProfile.coreStems.every((cs) => allCandStems.has(cs)) &&
+          (!anchorCore || baseNameProf.coreStems.includes(anchorCore)))
+      ))
 
     if (!primaryMatches) continue
+    if (anchorCore === 'мяс' && isMeatNonCut) continue
 
     // Если не просили миндальное/сгущённое молоко, не пускаем сгущёнку в основные варианты молока
     if (anchorCore === 'молок' && !askingDairySub && /сгущен/i.test(food.name)) {
@@ -1053,6 +1059,7 @@ function collectFoodAlternatives(
     if (isBrandedCatalogItem) {
       const startsWithAnchor =
         Boolean(anchorCore) &&
+        anchorInPrepHead &&
         (baseNameProf.coreStems[0] === anchorCore || (segProfile.coreStems.length > 0 && segProfile.coreStems.every((cs) => allCandStems.has(cs))))
       if (!startsWithAnchor || extraCores.length > 7) continue
     } else if (!isGenericMeatMatch) {
@@ -1061,7 +1068,11 @@ function collectFoodAlternatives(
     }
 
     const { score } = scoreFoodMatch(query, food, storeHint)
-    candidates.push({ food, priority: score + (food.imageUrl ? 15 : 0) })
+    const popularMeatBoost =
+      isGenericMeatMatch && /^meat-(?:pork-fried|beef-fried|chicken-breast-fried|lamb-leg-fried|pork-boiled|beef-boiled|chicken-breast-boil|lamb-leg-boiled)$/i.test(food.id)
+        ? 180
+        : 0
+    candidates.push({ food, priority: score + popularMeatBoost + (food.imageUrl ? 15 : 0) })
   }
 
   if (candidates.length < 2) return undefined
