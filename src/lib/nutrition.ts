@@ -1216,6 +1216,51 @@ function parseGramsFromSegment(segment: string, food: FoodItem): { grams: number
   return { grams: defaultGrams, note: 'Стандартная порция' }
 }
 
+export function getFoodTextSegments(text: string): string[] {
+  return text
+    .replace(/(?<![а-яё])(?:(?:в|на)\s+)?(?:завтрак|обед|ужин|перекус|полдник)(?![а-яё])/gi, ' ')
+    .replace(/^\s*(?:(?:пожалуйста|я|закинуть|закинь|добавить|добавь|записать|запиши|положи|перенеси|съел|съела|поел|поела|выпил|выпила)[\s,.:]+)+/i, '')
+    .replace(/,\s*(?=(?:без\s+(?:добавления\s+)?масла|с\s+(?:добавлением\s+)?масл(?:а|ом)|на\s+масле)(?![а-яё]))/gi, ' ')
+    .replace(/без\s+добавления\s+масла(?![а-яё])/gi, 'без масла')
+    .replace(/(?<![а-яёa-z])(ч|ст|г|гр|кг|мл|шт|л)\.(?=\s|$)/gi, '$1')
+    .split(/(?<!\d)[,.](?!\d)|[;\n]+|\s+(?:и|плюс)\s+|(?<=[а-яё\d%])\s*\+\s*(?=[а-яё\d])/i)
+    .map((part) => part.trim())
+    .filter(Boolean)
+}
+
+const MILK_PREPOSITION = '(?:на\\s+молоке|с\\s+молоком)'
+const MILK_FAT = '\\d+(?:[.,]\\d+)?\\s*(?:%|процент(?:а|ов)?)'
+const FOOD_WEIGHT = '\\d+(?:[.,]\\d+)?\\s*(?:г|гр|грамм(?:а|ов)?|мл|кг|килограмм(?:а|ов)?)'
+const MILK_DETAILS = `${MILK_PREPOSITION}(?:\\s+(?<fat>${MILK_FAT}))?(?:\\s+(?<weight>${FOOD_WEIGHT}))?`
+const LEADING_MILK = new RegExp(`^${MILK_DETAILS}\\s+(?<dish>.+)$`, 'i')
+const TRAILING_MILK = new RegExp(`^(?<dish>.+?)\\s+${MILK_DETAILS}$`, 'i')
+const EXPLICIT_FOOD_WEIGHT = new RegExp(`(?:^|\\s)${FOOD_WEIGHT}(?=\\s|$)`, 'i')
+
+export function parseMilkPhrase(text: string) {
+  const leading = text.match(LEADING_MILK)
+  const parts = (leading || text.match(TRAILING_MILK))?.groups
+  if (!parts) return null
+
+  const { dish, fat, weight } = parts
+  const milkHasOwnWeight = weight && (leading || /мл$/i.test(weight) || EXPLICIT_FOOD_WEIGHT.test(dish))
+  const totalWeight = milkHasOwnWeight ? '' : weight || ''
+  return {
+    whole: fat || milkHasOwnWeight ? '' : [`${dish} на молоке`, totalWeight].filter(Boolean).join(' '),
+    dish,
+    milk: ['молоко', fat, milkHasOwnWeight ? weight : ''].filter(Boolean).join(' '),
+    totalWeight,
+  }
+}
+
+const MILK_RECIPE = /(?:^|\s)(?:на\s+молоке|с\s+молоком)(?![а-яё])/i
+const MILK_PORRIDGE = /(?:^|\s)молочн(?:ая|ой|ую)(?=\s|$)/i
+
+function getDishWithoutMilk(name: string): string | null {
+  if (MILK_RECIPE.test(name)) return name.replace(MILK_RECIPE, ' ')
+  if (/(?:^|\s)каш[аиу](?=\s|$)/i.test(name) && MILK_PORRIDGE.test(name)) return name.replace(MILK_PORRIDGE, ' ')
+  return null
+}
+
 export function analyzeTextLocally(
   text: string,
   allFoods: FoodItem[],
@@ -1223,16 +1268,8 @@ export function analyzeTextLocally(
   schedule?: MealSchedule,
 ): AnalyzeFoodResponse {
   const mealType = extractMealFromPhrase(text) || mealHint || guessMealBySchedule(schedule)
-  const cleaned = text
-    .replace(/(?<![а-яё])(?:(?:в|на)\s+)?(?:завтрак|обед|ужин|перекус|полдник)(?![а-яё])/gi, ' ')
-    .replace(/^\s*(?:(?:пожалуйста|я|закинуть|закинь|добавить|добавь|записать|запиши|положи|перенеси|съел|съела|поел|поела|выпил|выпила)[\s,.:]+)+/i, '')
-    .replace(/,\s*(?=(?:без\s+(?:добавления\s+)?масла|с\s+(?:добавлением\s+)?масл(?:а|ом)|на\s+масле)(?![а-яё]))/gi, ' ')
-    .replace(/без\s+добавления\s+масла(?![а-яё])/gi, 'без масла')
-    .replace(/(?<![а-яёa-z])(ч|ст|г|гр|кг|мл|шт|л)\.(?=\s|$)/gi, '$1')
-    .trim()
-
-  const chunks = cleaned
-    .split(/(?<!\d)[,.](?!\d)|[;\n]+|\s+и\s+|\s+с\s+(?=\d)/i)
+  const chunks = getFoodTextSegments(text)
+    .flatMap((chunk) => chunk.split(/\s+с\s+(?=\d)/i))
     .map((c) => c.trim())
     .filter((c) => c.length >= 2)
 
@@ -1244,11 +1281,13 @@ export function analyzeTextLocally(
     storeHint?: string | null,
     withOil = mentionsAddedOil(chunk),
     allowWithoutSugar = false,
+    acceptsFood?: (food: FoodItem) => boolean,
   ) => {
     const query = prepareSegment(chunk)
     const withSugar = !allowWithoutSugar && mentionsWithSugar(chunk)
     const withoutSugar = mentionsWithoutSugar(chunk)
     const compatible = (food: FoodItem) =>
+      (!acceptsFood || acceptsFood(food)) &&
       !(withOil && /без масла/i.test(food.name)) &&
       !(withSugar && /без\s+сахар/i.test(food.name)) &&
       !(withoutSugar && /\bс\s+сахар/i.test(food.name))
@@ -1288,7 +1327,7 @@ export function analyzeTextLocally(
     return { bestFood, bestScore, bestCoverage, usedStore: effectiveStore || null }
   }
 
-  const pushMatchedChunk = (chunk: string, bestFood: FoodItem, bestScore: number, usedStore?: string | null) => {
+  const pushMatchedChunk = (chunk: string, bestFood: FoodItem, bestScore: number, usedStore?: string | null, reviewNote?: string) => {
     const { grams, note, needsReview } = parseGramsFromSegment(chunk, bestFood)
     const factor = grams / 100
     const alternatives = collectFoodAlternatives(chunk, bestFood, allFoods, usedStore)
@@ -1311,7 +1350,7 @@ export function analyzeTextLocally(
       brand: bestFood.brand,
       stores: orderedStores,
       nutritionReference: bestFood.nutritionReference,
-      portionNeedsReview: needsReview,
+      portionNeedsReview: needsReview || Boolean(reviewNote),
       grams,
       kcalPer100: bestFood.kcalPer100,
       proteinPer100: bestFood.proteinPer100,
@@ -1324,7 +1363,7 @@ export function analyzeTextLocally(
       carbs: Math.round(bestFood.carbsPer100 * factor * 10) / 10,
       fiber: Math.round(bestFood.fiberPer100 * factor * 10) / 10,
       confidence: bestScore >= 180 ? 0.94 : 0.82,
-      portionNote: finalNote,
+      portionNote: reviewNote || finalNote,
       alternatives,
     })
   }
@@ -1332,6 +1371,44 @@ export function analyzeTextLocally(
   for (const rawChunk of chunks) {
     const { store: chunkStore, cleanedText } = extractStoreMention(rawChunk)
     const chunk = cleanedText || rawChunk
+    const milkPhrase = parseMilkPhrase(chunk)
+    if (milkPhrase) {
+      if (milkPhrase.whole) {
+        const wholeQuery = prepareSegment(milkPhrase.whole)
+        const dishCores = new Set(prepareSegment(milkPhrase.dish).profile.coreStems)
+        const { bestFood, bestScore, bestCoverage, usedStore } = findBestForChunk(
+          milkPhrase.dish, chunkStore, mentionsAddedOil(chunk), false,
+          (food) => {
+            const name = food.name.replace(/\s*\([^)]*\)/g, ' ')
+            const recipeBase = getDishWithoutMilk(name)
+            return recipeBase !== null && (
+              getFoodMatchNames(food).some((candidate) => candidate.text === wholeQuery.text) ||
+              prepareSegment(recipeBase.replace(/^омлет\s+из\s+яиц(?=\s|$)/i, 'омлет'))
+                .profile.coreStems.every((core) => dishCores.has(core))
+            )
+          },
+        )
+        if (bestFood && bestScore >= 165 && bestCoverage >= 0.9) {
+          pushMatchedChunk(milkPhrase.whole, bestFood, bestScore, usedStore)
+          continue
+        }
+      }
+
+      const reviewNote = milkPhrase.totalWeight
+        ? `Общий вес ${milkPhrase.totalWeight}. Уточните вес компонентов.`
+        : undefined
+      for (const part of [milkPhrase.dish, milkPhrase.milk]) {
+        const { bestFood, bestScore, bestCoverage, usedStore } = findBestForChunk(
+          part, chunkStore, mentionsAddedOil(part), false, (food) => getDishWithoutMilk(food.name) === null,
+        )
+        if (bestFood && bestScore >= 165 && bestCoverage >= 0.9) {
+          pushMatchedChunk(part, bestFood, bestScore, usedStore, reviewNote)
+        } else {
+          unresolvedItems.push({ name: part, reason: 'catalog' })
+        }
+      }
+      continue
+    }
     const { bestFood, bestScore, bestCoverage, usedStore } = findBestForChunk(chunk, chunkStore)
     const hasWithPreposition = /\s+(?:с|со)\s+/i.test(chunk)
 

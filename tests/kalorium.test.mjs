@@ -325,6 +325,67 @@ test('Голосовые и текстовые записи используют
   ])
 })
 
+test('Полный каталог одинаково разбирает гречневую кашу с молоком при разном порядке слов', async () => {
+  let expected
+  for (const text of [
+    'каша гречневая с молоком',
+    'каша гречневая на молоке',
+    'на молоке каша гречневая',
+    'с молоком каша гречневая',
+    'каша гречневая плюс молоко',
+    'каша гречневая+молоко',
+  ]) {
+    const { status, result } = await request('POST', '/api/foods/match-text', { text }, { cookie: userCookie })
+    assert.equal(status, 200)
+    assert.equal(result.allSegmentsMatched, true, text)
+    assert.equal(result.needsClarification, false, text)
+    assert.equal(result.items.length, 2, text)
+    assert.match(result.items[0].name, /греч/i)
+    assert.match(result.items[1].name, /^молоко/i)
+    const portions = result.items.map(({ foodId, grams, kcal }) => [foodId, grams, kcal])
+    expected ??= portions
+    assert.deepEqual(portions, expected, text)
+  }
+
+  const reversed = await request('POST', '/api/foods/match-text', { text: 'с молоком гречневая каша' }, { cookie: userCookie })
+  assert.equal(reversed.status, 200)
+  assert.equal(reversed.result.allSegmentsMatched, true)
+  assert.equal(reversed.result.items.length, 2)
+  assert.match(reversed.result.items[0].name, /греч/i)
+  assert.match(reversed.result.items[1].name, /^молоко/i)
+
+  const { status, result } = await request('POST', '/api/foods/match-text', {
+    text: 'На завтрак на молоке 2,5% 80 мл каша гречневая 150 г',
+  }, { cookie: userCookie })
+  assert.equal(status, 200)
+  assert.equal(result.allSegmentsMatched, true)
+  assert.equal(result.mealType, 'breakfast')
+  assert.deepEqual(result.items.map(({ grams }) => grams), [150, 80])
+  assert.match(result.items[1].name, /2[,.]5\s*%/)
+})
+
+test('Разбор каши на молоке использует готовое блюдо и сохраняет вес порции', () => {
+  for (const phrase of ['овсянка на молоке 250 г', 'на молоке овсянка 250 г']) {
+    const result = analyzeTextLocally(phrase, BUILTIN_FOODS)
+    assert.equal(result.allSegmentsMatched, true, phrase)
+    assert.deepEqual(result.items.map(({ foodId, grams }) => [foodId, grams]), [['grain-oatmeal-milk', 250]], phrase)
+  }
+
+  const rice = analyzeTextLocally('на молоке рисовая каша 200 г', BUILTIN_FOODS)
+  assert.deepEqual(rice.items.map(({ foodId, grams }) => [foodId, grams]), [['grain-rice-milk', 200]])
+  const omelet = analyzeTextLocally('омлет из 4 яиц на молоке 210 г', BUILTIN_FOODS)
+  assert.deepEqual(omelet.items.map(({ foodId, grams }) => [foodId, grams]), [['dish-omlet', 210]])
+
+  const extraMilk = analyzeTextLocally('овсянка на молоке плюс молоко 80 мл', BUILTIN_FOODS)
+  assert.deepEqual(extraMilk.items.map(({ foodId, grams }) => [foodId, grams]), [['grain-oatmeal-milk', 250], ['dairy-milk-25', 80]])
+
+  const split = analyzeTextLocally('гречневая каша на молоке 250 г', BUILTIN_FOODS)
+  assert.equal(split.allSegmentsMatched, true)
+  assert.equal(split.items.length, 2)
+  assert.ok(split.items.every((item) => item.portionNeedsReview && item.portionNote.includes('250 г')))
+  assert.equal(canAutoLogFood(split, undefined, 0.72), false)
+})
+
 test('Медкарта сохраняет пустые поля и выбирает последний анализ по дате', async () => {
   const invalid = await request('PUT', '/api/profile', { labResults: { glucoseMmol: -2 } }, { cookie: userCookie })
   assert.equal(invalid.status, 400)

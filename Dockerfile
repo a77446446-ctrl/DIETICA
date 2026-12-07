@@ -1,4 +1,4 @@
-FROM node:22.23-alpine3.21 AS build
+FROM node:22.23-alpine AS build
 WORKDIR /app
 COPY package*.json ./
 RUN npm install --no-audit --no-fund
@@ -7,7 +7,7 @@ COPY src ./src
 COPY public ./public
 RUN npm run build
 
-FROM node:22.23-alpine3.21
+FROM node:22.23-alpine
 WORKDIR /app
 RUN addgroup -g 1001 -S dietica && adduser -u 1001 -S dietica -G dietica
 COPY package*.json ./

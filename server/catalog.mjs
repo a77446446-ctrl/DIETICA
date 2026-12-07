@@ -3,8 +3,10 @@ import { BUILTIN_FOODS, FOOD_CATEGORIES } from '../src/data/foods.ts'
 import {
   analyzeTextLocally,
   extractStoreMention,
+  getFoodTextSegments,
   guessMealBySchedule,
   matchesPhotoFoodName,
+  parseMilkPhrase,
   preservesFoodTraits,
   scoreFoodSearchRelevance,
 } from '../src/lib/nutrition.ts'
@@ -472,15 +474,21 @@ export async function contributeFoodToCatalog(input) {
  * с популярными словами не вытесняла редкие блюда из других сегментов.
  */
 function selectCandidatesForSegments(baseEntries, text, seenIds, perSegmentLimit = 75) {
-  const rawSegments = String(text || '')
-    .split(/(?<!\d)[,.](?!\d)|[;\n]+|\s+и\s+|\s+(?:с|со)\s+/i)
+  const rawSegments = getFoodTextSegments(String(text || ''))
+    .flatMap((segment) => {
+      const { cleanedText } = extractStoreMention(segment)
+      const milkPhrase = parseMilkPhrase(cleanedText)
+      return milkPhrase
+        ? [segment, milkPhrase.whole, milkPhrase.dish, milkPhrase.milk]
+        : segment.split(/\s+(?:с|со)\s+/i)
+    })
     .map((s) => s.trim())
     .filter(Boolean)
 
   const segments = rawSegments.length > 0 ? rawSegments : [String(text || '').trim()]
   const selected = []
 
-  for (const seg of segments) {
+  for (const seg of new Set(segments)) {
     const extracted = extractStoreMention(seg)
     const queryNorm = normalizeRuText(extracted.cleanedText || seg)
     const words = queryNorm.split(' ').filter((w) => w.length >= 3)
