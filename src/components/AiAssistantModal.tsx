@@ -1880,26 +1880,6 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                       ? 'Уточнить словами или голосом (вес, соус, способ приготовления):'
                       : 'Уточнить название, вес или добавить ещё блюдо словами / голосом:'}
                 </div>
-                {clarifyListening && (
-                  <div className="assistant-clarify-recording" role="status" aria-live="polite">
-                    <span className={`dot ${soundActive ? 'is-active' : ''}`} />
-                    <span className="assistant-clarify-recording-label">
-                      {soundActive ? 'Слышу вас — распознаю уточнение…' : 'Идёт запись — продиктуйте уточнение…'}
-                    </span>
-                    <div className={`waveform compact listening ${!hasLiveMeter ? 'idle-pulse' : ''}`} aria-hidden="true">
-                      {barLevels.slice(0, 6).map((h, i) => (
-                        <span
-                          key={i}
-                          className="wave-bar"
-                          style={{
-                            height: hasLiveMeter ? `${Math.max(5, Math.round(h * 0.52))}px` : undefined,
-                            opacity: soundActive ? 1 : 0.72,
-                          }}
-                        />
-                      ))}
-                    </div>
-                  </div>
-                )}
                 <div className="assistant-clarify-row">
                   {speechSupported && (
                     <button
