@@ -1,0 +1,283 @@
+import type {
+  AdminSettingsResponse,
+  AnalyzeFoodResponse,
+  AppState,
+  AuthSessionState,
+  DiaryEntry,
+  FoodCatalogSearchResponse,
+  FoodItem,
+  IconKey,
+  MealType,
+  MaxSettings,
+  MaxStatistics,
+  RecommendationsResult,
+  UserProfile,
+} from '@/types'
+
+let maxAccessToken = ''
+let lastMaxLaunch = ''
+
+try {
+  localStorage.removeItem('nutri_admin_token_v1')
+} catch {
+  // Хранилище браузера может быть недоступно.
+}
+
+async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
+  const headers: Record<string, string> = {
+    ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+    ...(maxAccessToken && !url.startsWith('/api/admin/') ? { Authorization: `Bearer ${maxAccessToken}` } : {}),
+    ...((options.headers as Record<string, string>) || {}),
+  }
+
+  const res = await fetch(url, { ...options, headers, credentials: 'include' })
+  const text = await res.text()
+  let data: any = {}
+  try {
+    data = text ? JSON.parse(text) : {}
+  } catch {
+    data = { error: text }
+  }
+
+  if (!res.ok) {
+    const err = new Error(data?.error || `Ошибка сервера (${res.status})`) as Error & {
+      status?: number
+      code?: string
+    }
+    err.status = res.status
+    err.code = data?.code
+    throw err
+  }
+  return data as T
+}
+
+export const api = {
+  getAuthSession: () => request<AuthSessionState>('/api/auth/session'),
+  registerUser: (payload: { username: string; password: string; displayName?: string }) =>
+    request<{ ok: boolean; user: { id: string; username: string; displayName: string } }>('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  loginUser: (payload: { username: string; password: string }) =>
+    request<{ ok: boolean; user: { id: string; username: string; displayName: string } }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  logoutUser: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+  getState: () => request<AppState>('/api/state'),
+  getMaxLaunchConfig: () => request<{ enabled: boolean; launchUrl: string | null }>('/api/max/config'),
+  async openMaxSession(initData: string) {
+    if (maxAccessToken && initData === lastMaxLaunch) return
+    maxAccessToken = ''
+    const { token } = await request<{ token: string }>('/api/max/session', {
+      method: 'POST', body: JSON.stringify({ initData }),
+    })
+    maxAccessToken = token
+    lastMaxLaunch = initData
+  },
+
+  updateProfile: (profile: Partial<UserProfile>) =>
+    request<{ profile: UserProfile }>('/api/profile', {
+      method: 'PUT',
+      body: JSON.stringify(profile),
+    }),
+
+  addDiaryItems: (items: Array<Partial<DiaryEntry> & { mealType: MealType; date: string; name: string }>, replaceIds: string[] = []) =>
+    request<{ created: DiaryEntry[]; recentFoodIds: string[]; addedFoods?: FoodItem[]; catalogTotal?: number }>('/api/diary', {
+      method: 'POST',
+      body: JSON.stringify({ items, replaceIds }),
+    }),
+
+  updateDiaryItem: (id: string, patch: Partial<DiaryEntry>) =>
+    request<{ entry: DiaryEntry }>(`/api/diary/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+
+  deleteDiaryItem: (id: string) =>
+    request<{ ok: boolean }>(`/api/diary/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  copyDiaryMeal: (fromDate: string, toDate: string, mealType?: MealType) =>
+    request<{ copied: DiaryEntry[] }>('/api/diary/copy', {
+      method: 'POST',
+      body: JSON.stringify({ fromDate, toDate, mealType }),
+    }),
+
+  setWater: (date: string, ml: number) =>
+    request<{ waterByDate: Record<string, number> }>('/api/water', {
+      method: 'PUT',
+      body: JSON.stringify({ date, ml }),
+    }),
+
+  setSteps: (date: string, steps: number, burnedKcal?: number) =>
+    request<{ stepsByDate: Record<string, { steps: number; burnedKcal: number }> }>('/api/steps', {
+      method: 'PUT',
+      body: JSON.stringify({ date, steps, burnedKcal }),
+    }),
+
+  addWeight: (date: string, weightKg: number) =>
+    request<{ weightHistory: { date: string; weightKg: number }[]; profile: UserProfile }>('/api/weight', {
+      method: 'POST',
+      body: JSON.stringify({ date, weightKg }),
+    }),
+
+  searchFoods: (params: {
+    q?: string
+    category?: string
+    store?: string
+    tab?: string
+    sort?: string
+    limit?: number
+    offset?: number
+  }) => {
+    const qs = new URLSearchParams()
+    if (params.q) qs.set('q', params.q)
+    if (params.category && params.category !== 'Все') qs.set('category', params.category)
+    if (params.store && params.store !== 'Все') qs.set('store', params.store)
+    if (params.tab) qs.set('tab', params.tab)
+    if (params.sort && params.sort !== 'default') qs.set('sort', params.sort)
+    if (params.limit) qs.set('limit', String(params.limit))
+    if (params.offset) qs.set('offset', String(params.offset))
+    return request<FoodCatalogSearchResponse>(`/api/foods/search?${qs.toString()}`)
+  },
+
+  getFoodsByIds: (ids: string[]) =>
+    request<{ items: FoodItem[] }>('/api/foods/by-ids', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    }),
+
+  contributeFood: (food: Partial<FoodItem> & { name: string }) =>
+    request<{ item: FoodItem; added: boolean; catalogTotal?: number; communityCount?: number }>(
+      '/api/foods/contribute',
+      {
+        method: 'POST',
+        body: JSON.stringify(food),
+      },
+    ),
+
+  matchTextCatalog: (text: string, mealHint?: MealType) =>
+    request<AnalyzeFoodResponse>('/api/foods/match-text', {
+      method: 'POST',
+      body: JSON.stringify({ text, mealHint }),
+    }),
+
+  createCustomFood: (food: Partial<FoodItem> & { shareToCatalog?: boolean }) =>
+    request<{ food: FoodItem; customFoods: FoodItem[]; contributed?: boolean; catalogTotal?: number; communityCount?: number }>('/api/custom-foods', {
+      method: 'POST',
+      body: JSON.stringify(food),
+    }),
+
+  deleteCustomFood: (id: string) =>
+    request<{ customFoods: FoodItem[] }>(`/api/custom-foods/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  toggleFavorite: (foodId: string) =>
+    request<{ favoriteFoodIds: string[] }>('/api/favorites/toggle', {
+      method: 'POST',
+      body: JSON.stringify({ foodId }),
+    }),
+
+  lookupBarcode: (code: string) =>
+    request<{
+      product: {
+        code: string
+        foodId?: string
+        name: string
+        brand: string
+        stores?: string[]
+        category?: string
+        iconKey?: IconKey
+        imageUrl: string | null
+        kcalPer100: number
+        proteinPer100: number
+        fatPer100: number
+        carbsPer100: number
+        fiberPer100: number
+        defaultGrams: number
+        fromCatalog?: boolean
+        savedToCatalog?: boolean
+      }
+      catalogTotal?: number
+      communityCount?: number
+    }>(`/api/barcode/${encodeURIComponent(code)}`),
+
+  analyzeFood: (payload: {
+    imageBase64?: string
+    text?: string
+    history?: Array<{ role: 'user' | 'assistant'; text?: string; imageBase64?: string }>
+    mealHint?: MealType
+    localHour?: number
+    localMinutes?: number
+  }) =>
+    request<AnalyzeFoodResponse>('/api/ai/analyze-food', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getAiRecommendations: (payload: Record<string, unknown>) =>
+    request<RecommendationsResult>('/api/ai/recommendations', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  // Admin
+  getAdminCatalog: (q: string, source: string, offset: number, signal?: AbortSignal) =>
+    request<FoodCatalogSearchResponse>(`/api/admin/catalog?${new URLSearchParams({ q, source, offset: String(offset) })}`, { signal }),
+  getAdminMax: (signal?: AbortSignal) => request<MaxSettings>('/api/admin/max', { signal }),
+  updateAdminMax: (token: string) => request<MaxSettings>('/api/admin/max', {
+    method: 'PUT', body: JSON.stringify({ token }),
+  }),
+  getAdminMaxStatistics: (days: number, signal?: AbortSignal) =>
+    request<MaxStatistics>(`/api/admin/max/stats?days=${days}`, { signal }),
+  getAdminSession: () =>
+    request<{ initialized: boolean; authenticated: boolean; isDefaultPassword: boolean }>('/api/admin/session'),
+
+  adminSetup: (setupToken: string, password: string) =>
+    request<AdminSettingsResponse & { ok: boolean }>('/api/admin/setup', {
+      method: 'POST',
+      body: JSON.stringify({ setupToken, password }),
+    }),
+
+  adminLogin: (password: string) =>
+    request<AdminSettingsResponse & { ok: boolean }>('/api/admin/login', {
+      method: 'POST',
+      body: JSON.stringify({ password }),
+    }),
+
+  adminLogout: () => request<{ ok: boolean }>('/api/admin/logout', { method: 'POST' }),
+
+  getAdminSettings: () => request<AdminSettingsResponse>('/api/admin/settings'),
+
+  saveAdminSettings: (payload: Record<string, unknown>) =>
+    request<AdminSettingsResponse>('/api/admin/settings', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  checkPositionKey: (payload: Record<string, unknown>) =>
+    request<AdminSettingsResponse & { ok: boolean; remoteBalanceFound?: boolean }>('/api/admin/check-key', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  syncPositionBalance: (payload: Record<string, unknown>) =>
+    request<AdminSettingsResponse>('/api/admin/sync-balance', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  changeAdminPassword: (newPassword: string) =>
+    request<{ ok: boolean; isDefaultPassword: boolean }>('/api/admin/change-password', {
+      method: 'POST',
+      body: JSON.stringify({ newPassword }),
+    }),
+
+  clearAdminLogs: () =>
+    request<AdminSettingsResponse>('/api/admin/clear-logs', {
+      method: 'POST',
+    }),
+}

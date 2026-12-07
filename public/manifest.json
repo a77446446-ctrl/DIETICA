@@ -1,0 +1,18 @@
+{
+  "name": "DIETICA (Диетика) — дневник питания",
+  "short_name": "DIETICA",
+  "description": "Баланс БЖУ и веса, дневник питания, распознавание еды по фото и голосу, рекомендации",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f6faf8",
+  "theme_color": "#f97316",
+  "lang": "ru",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

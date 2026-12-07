@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <title>Умный советник</title>
+  <defs>
+    <linearGradient id="metalLight" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#F8FAFC"/>
+      <stop offset="45%" stop-color="#CBD5E1"/>
+      <stop offset="100%" stop-color="#64748B"/>
+    </linearGradient>
+    <linearGradient id="metalBlade" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#F1F5F9"/>
+      <stop offset="60%" stop-color="#CBD5E1"/>
+      <stop offset="100%" stop-color="#94A3B8"/>
+    </linearGradient>
+    <linearGradient id="handleGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#94A3B8"/>
+      <stop offset="50%" stop-color="#64748B"/>
+      <stop offset="100%" stop-color="#475569"/>
+    </linearGradient>
+    <filter id="utensilShadow" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="8" stdDeviation="7" flood-color="#020617" flood-opacity="0.35"/>
+    </filter>
+  </defs>
+
+  <g filter="url(#utensilShadow)">
+    <!-- Вилочка слева: чистая 3D форма с 4 зубцами и объёмной ручкой -->
+    <g>
+      <path d="M 52 28 C 47 28 44 32 44 37 L 44 92 C 44 108 55 118 67 121 L 65 212 C 64.5 224 72 232 82 232 C 92 232 99.5 224 99 212 L 97 121 C 109 118 120 108 120 92 L 120 37 C 120 32 117 28 112 28 C 107 28 104 32 104 37 L 104 78 L 97 78 L 97 36 C 97 31 94 28 89.5 28 C 85 28 82 31 82 36 L 82 78 L 75 78 L 75 36 C 75 31 72 28 67.5 28 C 63 28 60 31 60 36 L 60 78 L 52 78 Z" fill="url(#metalLight)"/>
+      <!-- Объёмная ручка вилки с мягким бликом -->
+      <rect x="69" y="130" width="26" height="98" rx="13" fill="url(#handleGrad)"/>
+      <rect x="75" y="138" width="6" height="78" rx="3" fill="#E2E8F0" opacity="0.45"/>
+    </g>
+
+    <!-- Ножик справа: абсолютно чистый силуэт клинка и ручки без лишних деталей -->
+    <g>
+      <!-- Клинок -->
+      <path d="M 164 26 C 188 26 206 54 206 96 L 206 134 C 206 142 199 147 190 147 L 164 147 Z" fill="url(#metalBlade)"/>
+      <!-- Световой блик на обушке -->
+      <path d="M 171 34 C 185 38 197 60 198 96 L 198 134 L 190 134 L 190 95 C 189 65 180 46 171 42 Z" fill="#FFFFFF" opacity="0.55"/>
+      <!-- Рукоять ножа -->
+      <rect x="161" y="138" width="32" height="94" rx="15" fill="url(#handleGrad)"/>
+      <rect x="168" y="148" width="7" height="72" rx="3.5" fill="#E2E8F0" opacity="0.42"/>
+    </g>
+  </g>
+</svg>

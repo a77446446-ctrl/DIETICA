@@ -1,0 +1,13 @@
+.git
+.agents
+.codex
+.env
+.env.*
+!.env.example
+data/*
+!data/catalog.json
+dist
+node_modules
+*.log
+*.tsbuildinfo
+*.tmp

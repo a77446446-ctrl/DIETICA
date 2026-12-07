@@ -1,0 +1,888 @@
+import crypto from 'node:crypto'
+import { BUILTIN_FOODS, FOOD_CATEGORIES } from '../src/data/foods.ts'
+import {
+  analyzeTextLocally,
+  extractStoreMention,
+  guessMealBySchedule,
+  matchesPhotoFoodName,
+  preservesFoodTraits,
+  scoreFoodSearchRelevance,
+} from '../src/lib/nutrition.ts'
+import { mapFoodRow } from './db.mjs'
+import { FOOD_REFERENCES } from './food-references.mjs'
+import { getPool } from './pg.mjs'
+
+const STORE_CANONICAL = [
+  [/пят[её]роч|pyaterochka|5ka/i, 'Пятёрочка'],
+  [/магнит|magnit/i, 'Магнит'],
+  [/вкусвилл|vkusvill|изб[её]нк/i, 'ВкусВилл'],
+  [/перекр[её]ст|perekrestok/i, 'Перекрёсток'],
+  [/лент[аы]|lenta/i, 'Лента'],
+  [/ашан|auchan/i, 'Ашан'],
+  [/дикси|dixy/i, 'Дикси'],
+  [/самокат|samokat/i, 'Самокат'],
+  [/о[’'`]?кей|okmarket|o'key|okey/i, 'О’КЕЙ'],
+  [/ярче/i, 'Ярче!'],
+  [/светофор|svetofor/i, 'Светофор'],
+  [/верный|verny/i, 'Верный'],
+  [/metro|метро/i, 'METRO'],
+  [/азбука вкуса|azbuka/i, 'Азбука Вкуса'],
+  [/чижик|chizhik/i, 'Чижик'],
+  [/красное\s*&?\s*белое|к&б/i, 'Красное & Белое'],
+  [/бристол|bristol/i, 'Бристоль'],
+  [/глобус|globus/i, 'Глобус'],
+  [/spar|спар/i, 'SPAR'],
+  [/ozon|озон/i, 'Ozon'],
+  [/яндекс\s*лавк|lavka/i, 'Яндекс Лавка'],
+  [/купер|сбермаркет/i, 'Купер'],
+  [/монетк|monetka/i, 'Монетка'],
+  [/мария-ра/i, 'Мария-Ра'],
+]
+
+function decodeHtmlEntities(str) {
+  return String(str || '')
+    .replace(/&quot;/gi, '"')
+    .replace(/&apos;|&#0?39;/gi, "'")
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function normalizeRuText(s) {
+  return decodeHtmlEntities(s)
+    .toLowerCase()
+    .replace(/ё/g, 'е')
+    .replace(/[^a-zа-я0-9.%+\s-]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+export function normalizeStoreList(raw) {
+  const arr = Array.isArray(raw) ? raw : typeof raw === 'string' ? raw.split(',') : []
+  const out = []
+  const seen = new Set()
+  for (const part of arr) {
+    const clean = String(part || '').replace(/^[a-z]{2}:/i, '').replace(/[-_]+/g, ' ').trim()
+    if (!clean || clean.length < 2) continue
+    let label = null
+    for (const [re, canon] of STORE_CANONICAL) {
+      if (re.test(clean)) {
+        label = canon
+        break
+      }
+    }
+    if (!label && /^[а-яa-z0-9\s.&'-]{2,32}$/i.test(clean)) {
+      label = clean.charAt(0).toUpperCase() + clean.slice(1)
+    }
+    if (label && !seen.has(label.toLowerCase())) {
+      seen.add(label.toLowerCase())
+      out.push(label)
+    }
+  }
+  return out.slice(0, 6)
+}
+
+let cachedIndex = null
+let catalogLoadPromise = null
+
+export function invalidateCatalogCache() {
+  cachedIndex = null
+}
+
+function buildEntryRecord(item, sourceRank = 4) {
+  const nameNorm = normalizeRuText(item.name)
+  const brandNorm = normalizeRuText(item.brand || '')
+  const storeNames = Array.isArray(item.stores) ? item.stores : []
+  const storeNorm = storeNames.map((s) => s.toLowerCase())
+  const storeSearchNorm = storeNames.map((s) => normalizeRuText(s)).join(' ')
+  const synonymsNorm = Array.isArray(item.synonyms) ? item.synonyms.map(normalizeRuText).join(' ') : ''
+  const searchNorm = `${nameNorm} ${brandNorm} ${storeSearchNorm} ${synonymsNorm} ${item.barcode || ''}`.trim()
+  return {
+    item,
+    sourceRank,
+    hasStores: storeNames.length > 0 ? 1 : 0,
+    nameNorm,
+    brandNorm,
+    storeNames,
+    storeSet: new Set(storeNorm),
+    searchNorm,
+    words: searchNorm.split(' ').filter(Boolean),
+  }
+}
+
+export async function getSharedCatalogIndex() {
+  if (cachedIndex) return cachedIndex
+  if (catalogLoadPromise) return catalogLoadPromise
+
+  catalogLoadPromise = (async () => {
+    const pool = await getPool()
+    const res = await pool.query('SELECT * FROM foods WHERE owner_user_id IS NULL')
+    const byId = new Map()
+    const byBarcode = new Map()
+    const byNameBrand = new Map()
+    const entries = []
+    let communityCount = 0
+
+    const register = (rawItem) => {
+      if (!rawItem?.id || !rawItem?.name || byId.has(rawItem.id)) return
+      const src = rawItem.source || 'catalog'
+      if (src === 'community' || src === 'barcode' || src === 'ai') communityCount += 1
+      byId.set(rawItem.id, rawItem)
+      if (rawItem.barcode) {
+        byBarcode.set(String(rawItem.barcode).replace(/\D/g, ''), rawItem)
+      }
+      const key = `${normalizeRuText(rawItem.name)}|${normalizeRuText(rawItem.brand || '')}`
+      if (!byNameBrand.has(key)) byNameBrand.set(key, rawItem)
+
+      const rank = src === 'builtin' ? 3 : src === 'community' || src === 'barcode' ? 2 : src === 'reference' ? 0 : 1
+      entries.push(buildEntryRecord(rawItem, rank))
+    }
+
+    const mapped = res.rows.map(mapFoodRow)
+    // Сортируем порядок регистрации: builtin -> community/barcode -> catalog -> reference
+    const order = { builtin: 0, community: 1, barcode: 1, ai: 2, catalog: 3, reference: 4 }
+    mapped.sort((a, b) => (order[a.source] ?? 3) - (order[b.source] ?? 3))
+    for (const item of mapped) register(item)
+
+    // На случай если таблица справочников ещё пуста в локальном тесте — подстраховка встроенным списком
+    for (const item of BUILTIN_FOODS) register({ ...item, source: 'builtin' })
+    for (const item of FOOD_REFERENCES) register({ ...item, source: 'reference' })
+
+    cachedIndex = { entries, byId, byBarcode, byNameBrand, communityCount }
+    return cachedIndex
+  })()
+
+  try {
+    return await catalogLoadPromise
+  } finally {
+    catalogLoadPromise = null
+  }
+}
+
+function scoreEntryForQuery(entry, qNorm, qTokens, qDigits) {
+  if (qDigits && qDigits.length >= 5 && entry.item.barcode === qDigits) return 2000
+  if (!qNorm) return 1
+
+  for (const token of qTokens) {
+    if (!entry.searchNorm.includes(token)) return 0
+  }
+
+  let score = 120 + entry.sourceRank * 25 + entry.hasStores * 15
+  if (entry.nameNorm === qNorm) score += 600
+  else if (entry.nameNorm.startsWith(qNorm)) score += 260
+  else if (entry.nameNorm.includes(qNorm)) score += 140
+
+  let nameHits = 0
+  for (const token of qTokens) {
+    if (entry.nameNorm.includes(token)) nameHits += 1
+  }
+  score += nameHits * 55
+
+  if (entry.brandNorm && qTokens.some((t) => entry.brandNorm.includes(t))) score += 45
+  if (entry.storeNames.length > 0 && qTokens.some((t) => entry.searchNorm.includes(t))) score += 20
+  score -= Math.min(40, Math.round(entry.nameNorm.length / 4))
+  return score
+}
+
+export async function searchCatalog(userState, params = {}) {
+  const base = await getSharedCatalogIndex()
+  const customFoods = Array.isArray(userState?.customFoods) ? userState.customFoods : []
+  const customEntries = customFoods.map((f) => buildEntryRecord({ ...f, isCustom: true, source: f.source || 'custom' }, 4))
+
+  const tab = String(params.tab || 'all')
+  const category = String(params.category || 'Все')
+  const storeFilter = String(params.store || 'Все')
+  const sortBy = String(params.sort || 'default')
+  const qRaw = String(params.q || '').trim()
+  const qNorm = normalizeRuText(qRaw)
+  const qTokens = qNorm.split(' ').filter((w) => w.length >= 2 || /^\d$/.test(w))
+  const qDigits = qRaw.replace(/\D/g, '')
+  const limit = Math.max(1, Math.min(200, Number(params.limit) || 60))
+  const offset = Math.max(0, Number(params.offset) || 0)
+
+  const favSet = new Set(userState?.favoriteFoodIds || [])
+  const recentOrder = new Map((userState?.recentFoodIds || []).map((id, idx) => [id, idx]))
+  const savedRefIds = new Set(userState?.profile?.savedReferenceIds || [])
+
+  // Справочники показываем в общем каталоге, если они сохранены пользователем или найдены поиском/фильтром по источнику
+  const baseEntries = base.entries.filter(
+    (e) => e.item.source !== 'reference' || savedRefIds.has(e.item.id) || params.source === 'reference',
+  )
+
+  let pool = [...customEntries, ...baseEntries]
+  if (tab === 'favorites') {
+    pool = pool.filter((e) => favSet.has(e.item.id))
+  } else if (tab === 'recent') {
+    pool = pool
+      .filter((e) => recentOrder.has(e.item.id))
+      .sort((a, b) => (recentOrder.get(a.item.id) ?? 999) - (recentOrder.get(b.item.id) ?? 999))
+  } else if (tab === 'custom') {
+    pool = customEntries
+  } else if (tab === 'stores') {
+    pool = pool.filter((e) => e.hasStores > 0)
+  } else if (tab === 'community') {
+    pool = pool.filter((e) => e.item.source === 'community' || e.item.source === 'barcode' || e.item.source === 'ai')
+  }
+  if (params.source) pool = pool.filter(({ item }) => item.source === params.source)
+
+  const queryMatched = []
+  if (qNorm) {
+    for (const entry of pool) {
+      const s = scoreEntryForQuery(entry, qNorm, qTokens, qDigits)
+      if (s > 0) queryMatched.push({ entry, score: s })
+    }
+    if (sortBy === 'default') {
+      queryMatched.sort((a, b) => b.score - a.score || a.entry.item.name.localeCompare(b.entry.item.name, 'ru'))
+    }
+  } else {
+    for (const entry of pool) {
+      queryMatched.push({ entry, score: entry.sourceRank * 10 + entry.hasStores })
+    }
+  }
+
+  const storeCountsMap = new Map()
+  for (const { entry } of queryMatched) {
+    for (const st of entry.storeNames) {
+      storeCountsMap.set(st, (storeCountsMap.get(st) || 0) + 1)
+    }
+  }
+  const topStores = Array.from(storeCountsMap.entries())
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'ru'))
+    .slice(0, 18)
+    .map(([name, count]) => ({ name, count }))
+
+  const storeLower = storeFilter.toLowerCase()
+  const storeMatched =
+    storeFilter === 'Все' ? queryMatched : queryMatched.filter(({ entry }) => entry.storeSet.has(storeLower))
+
+  const categoryCounts = {}
+  for (const cat of FOOD_CATEGORIES) {
+    if (cat !== 'Все') categoryCounts[cat] = 0
+  }
+  for (const { entry } of storeMatched) {
+    const c = entry.item.category || 'Готовые блюда'
+    categoryCounts[c] = (categoryCounts[c] || 0) + 1
+  }
+
+  const finalEntries =
+    category === 'Все' ? storeMatched : storeMatched.filter(({ entry }) => entry.item.category === category)
+
+  if (sortBy === 'name') {
+    finalEntries.sort((a, b) => a.entry.item.name.localeCompare(b.entry.item.name, 'ru'))
+  } else if (sortBy === 'kcal_asc') {
+    finalEntries.sort((a, b) => a.entry.item.kcalPer100 - b.entry.item.kcalPer100 || a.entry.item.name.localeCompare(b.entry.item.name, 'ru'))
+  } else if (sortBy === 'kcal_desc') {
+    finalEntries.sort((a, b) => b.entry.item.kcalPer100 - a.entry.item.kcalPer100 || a.entry.item.name.localeCompare(b.entry.item.name, 'ru'))
+  } else if (sortBy === 'protein_desc') {
+    finalEntries.sort((a, b) => b.entry.item.proteinPer100 - a.entry.item.proteinPer100 || a.entry.item.name.localeCompare(b.entry.item.name, 'ru'))
+  } else if (!qNorm && tab !== 'recent') {
+    finalEntries.sort((a, b) => {
+      if (a.entry.sourceRank !== b.entry.sourceRank) return b.entry.sourceRank - a.entry.sourceRank
+      if (a.entry.hasStores !== b.entry.hasStores) return b.entry.hasStores - a.entry.hasStores
+      return 0
+    })
+  }
+
+  const sliced = finalEntries.slice(offset, offset + limit).map((x) => x.entry.item)
+
+  return {
+    items: sliced,
+    total: finalEntries.length,
+    catalogTotal: baseEntries.length + customEntries.length,
+    communityCount: base.communityCount,
+    categoryCounts,
+    topStores,
+  }
+}
+
+export async function getCatalogCounts(userState) {
+  const base = await getSharedCatalogIndex()
+  const customCount = Array.isArray(userState?.customFoods) ? userState.customFoods.length : 0
+  const savedRefIds = new Set(userState?.profile?.savedReferenceIds || [])
+  const visibleBase = base.entries.filter((e) => e.item.source !== 'reference' || savedRefIds.has(e.item.id)).length
+  return {
+    catalogTotal: visibleBase + customCount,
+    communityCount: base.communityCount,
+  }
+}
+
+export async function getFoodsByIds(userState, ids = []) {
+  const base = await getSharedCatalogIndex()
+  const customMap = new Map((userState?.customFoods || []).map((f) => [f.id, f]))
+  const result = []
+  const seen = new Set()
+  for (const id of ids) {
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    const found = customMap.get(id) || base.byId.get(id)
+    if (found) result.push(found)
+  }
+  return result
+}
+
+export async function findBarcodeLocally(userState, rawCode) {
+  const code = String(rawCode || '').replace(/\D/g, '')
+  if (!code) return null
+  const customMatch = (userState?.customFoods || []).find((f) => String(f.barcode || '').replace(/\D/g, '') === code)
+  if (customMatch) return customMatch
+  const base = await getSharedCatalogIndex()
+  return base.byBarcode.get(code) || null
+}
+
+function round1(val) {
+  const n = Number(val)
+  return Number.isFinite(n) ? Math.max(0, Math.round(n * 10) / 10) : 0
+}
+
+export async function contributeFoodToCatalog(input) {
+  const rawName = decodeHtmlEntities(input?.name).slice(0, 140)
+  if (!rawName || rawName.length < 2) {
+    throw new Error('Укажите название продукта')
+  }
+
+  const kcalPer100 = Math.round(Math.max(0, Math.min(950, Number(input.kcalPer100) || 0)))
+  const proteinPer100 = round1(Math.min(100, Number(input.proteinPer100) || 0))
+  const fatPer100 = round1(Math.min(100, Number(input.fatPer100) || 0))
+  const carbsPer100 = round1(Math.min(100, Number(input.carbsPer100) || 0))
+  const fiberPer100 = round1(Math.min(100, Number(input.fiberPer100) || 0))
+
+  if (proteinPer100 + fatPer100 + carbsPer100 > 108) {
+    throw new Error('Сумма БЖУ на 100 г не может превышать 100 г')
+  }
+
+  const barcode = String(input.barcode || '').replace(/\D/g, '')
+  const brand = decodeHtmlEntities(input.brand).slice(0, 80)
+  const stores = normalizeStoreList(input.stores)
+  const category = FOOD_CATEGORIES.includes(input.category) ? input.category : 'Готовые блюда'
+  const iconKey = String(input.iconKey || 'dish').slice(0, 32)
+  const defaultGrams = Math.max(1, Math.min(3000, Math.round(Number(input.defaultGrams) || 100)))
+  const source = ['barcode', 'community', 'ai'].includes(input.source) ? input.source : 'community'
+  if (source === 'ai') throw new Error('Для добавления результата ассистента нужен справочный источник')
+
+  const base = await getSharedCatalogIndex()
+  const pool = await getPool()
+
+  if (barcode) {
+    const existing = base.byBarcode.get(barcode)
+    if (existing) {
+      if (existing.source === 'community' || existing.source === 'barcode') {
+        const mergedStores = normalizeStoreList([...(existing.stores || []), ...stores])
+        const nextBrand = existing.brand || brand || undefined
+        const nextImg = existing.imageUrl || (typeof input.imageUrl === 'string' ? input.imageUrl : undefined)
+        const updated = {
+          ...existing,
+          brand: nextBrand,
+          stores: mergedStores.length > 0 ? mergedStores : undefined,
+          imageUrl: nextImg,
+        }
+        await pool.query(
+          'UPDATE foods SET brand = $1, stores = $2::jsonb, image_url = $3 WHERE id = $4 AND owner_user_id IS NULL',
+          [nextBrand || null, JSON.stringify(mergedStores), nextImg || null, existing.id],
+        )
+        invalidateCatalogCache()
+        return { item: updated, added: false }
+      }
+      return { item: existing, added: false }
+    }
+  }
+
+  const nameKey = `${normalizeRuText(rawName)}|${normalizeRuText(brand)}`
+  const existingByName = base.byNameBrand.get(nameKey)
+  if (existingByName) {
+    return { item: existingByName, added: false }
+  }
+
+  let displayName = rawName.slice(0, 140)
+  if (brand && !displayName.toLowerCase().includes(brand.toLowerCase())) {
+    displayName = `${displayName} (${brand})`.slice(0, 140)
+  }
+
+  const synonyms = [...(Array.isArray(input.synonyms) ? input.synonyms : []), ...(brand ? [brand] : []), ...stores].filter(Boolean)
+  const portions =
+    defaultGrams !== 100
+      ? [
+          { label: `1 порция (${defaultGrams} г)`, grams: defaultGrams },
+          { label: '100 г', grams: 100 },
+        ]
+      : [{ label: '100 г', grams: 100 }]
+  const imageUrl = typeof input.imageUrl === 'string' && input.imageUrl.startsWith('http') ? input.imageUrl : undefined
+
+  const item = {
+    id: barcode ? `com-${barcode}` : `com-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    name: displayName,
+    brand: brand || undefined,
+    stores: stores.length > 0 ? stores : undefined,
+    barcode: barcode || undefined,
+    category,
+    iconKey,
+    kcalPer100,
+    proteinPer100,
+    fatPer100,
+    carbsPer100,
+    fiberPer100,
+    defaultGrams,
+    portions,
+    synonyms,
+    imageUrl,
+    source,
+  }
+
+  const nameNorm = normalizeRuText(item.name)
+  const searchNorm = `${nameNorm} ${normalizeRuText(brand)} ${stores.map(normalizeRuText).join(' ')} ${synonyms.map(normalizeRuText).join(' ')} ${barcode}`.trim()
+
+  await pool.query(
+    `INSERT INTO foods (
+      id, owner_user_id, name, name_norm, search_norm, category, icon_key,
+      kcal_per_100, protein_per_100, fat_per_100, carbs_per_100, fiber_per_100,
+      default_grams, portions, synonyms, image_url, brand, stores, barcode, source
+    ) VALUES ($1, NULL, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, $14::jsonb, $15, $16, $17::jsonb, $18, $19)
+    ON CONFLICT (id) DO NOTHING`,
+    [
+      item.id,
+      item.name,
+      nameNorm,
+      searchNorm,
+      item.category,
+      item.iconKey,
+      item.kcalPer100,
+      item.proteinPer100,
+      item.fatPer100,
+      item.carbsPer100,
+      item.fiberPer100,
+      item.defaultGrams,
+      JSON.stringify(portions),
+      JSON.stringify(synonyms),
+      imageUrl || null,
+      brand || null,
+      JSON.stringify(stores),
+      barcode || null,
+      source,
+    ],
+  )
+  invalidateCatalogCache()
+  return { item, added: true }
+}
+
+/**
+ * Посегментный подбор кандидатов из всей серверной базы 16 000+:
+ * каждый фрагмент фразы получает собственную квоту кандидатов, чтобы длинная фраза
+ * с популярными словами не вытесняла редкие блюда из других сегментов.
+ */
+function selectCandidatesForSegments(baseEntries, text, seenIds, perSegmentLimit = 75) {
+  const rawSegments = String(text || '')
+    .split(/(?<!\d)[,.](?!\d)|[;\n]+|\s+и\s+|\s+с\s+(?=\d)/i)
+    .map((s) => s.trim())
+    .filter(Boolean)
+
+  const segments = rawSegments.length > 0 ? rawSegments : [String(text || '').trim()]
+  const selected = []
+
+  for (const seg of segments) {
+    const extracted = extractStoreMention(seg)
+    const queryNorm = normalizeRuText(extracted.cleanedText || seg)
+    const words = queryNorm.split(' ').filter((w) => w.length >= 3)
+    if (words.length === 0) continue
+
+    const scored = []
+    for (const entry of baseEntries) {
+      if (entry.item.source === 'ai' || entry.item.source === 'reference') continue
+      let hits = 0
+      for (const w of words) {
+        const stem = w.length > 4 && !/^сыр/i.test(w) ? w.slice(0, -1) : w
+        if (entry.searchNorm.includes(stem)) hits += 1
+      }
+      if (hits > 0) {
+        const storeMatchBoost = extracted.store && entry.storeNames.includes(extracted.store) ? 350 : 0
+        const imgBoost = entry.item.imageUrl ? 12 : 0
+        scored.push({
+          item: entry.item,
+          score: hits * 100 + storeMatchBoost + imgBoost + scoreFoodSearchRelevance(entry.item, queryNorm) + entry.sourceRank * 10,
+        })
+      }
+    }
+    scored.sort((a, b) => b.score - a.score)
+    for (const s of scored.slice(0, perSegmentLimit)) {
+      if (!seenIds.has(s.item.id)) {
+        seenIds.add(s.item.id)
+        selected.push(s.item)
+      }
+    }
+  }
+  return selected
+}
+
+export async function findCatalogHintsForPrompt(userState, text, limit = 25) {
+  const query = String(text || '').trim()
+  if (!query) return []
+  const base = await getSharedCatalogIndex()
+  const seenIds = new Set()
+  const candidates = selectCandidatesForSegments(base.entries, query, seenIds, 20)
+  const personal = (userState?.customFoods || []).slice(0, 10)
+  const combined = [...personal, ...candidates]
+  const uniqueNames = []
+  const seenNames = new Set()
+  for (const item of combined) {
+    if (!item?.name || seenNames.has(item.name)) continue
+    seenNames.add(item.name)
+    uniqueNames.push(item.name)
+    if (uniqueNames.length >= limit) break
+  }
+  return uniqueNames
+}
+
+export async function matchTextWithFullCatalog(userState, text, explicitMeal, includeReferences = false) {
+  const base = await getSharedCatalogIndex()
+  const candidates = []
+  const seenIds = new Set()
+  const personalFoods = userState?.customFoods || []
+
+  for (const f of [...personalFoods, ...(includeReferences ? FOOD_REFERENCES : [])]) {
+    if (f.source === 'ai') continue
+    if (!seenIds.has(f.id)) {
+      seenIds.add(f.id)
+      candidates.push(f)
+    }
+  }
+  for (const f of BUILTIN_FOODS) {
+    if (!seenIds.has(f.id)) {
+      seenIds.add(f.id)
+      candidates.push(f)
+    }
+  }
+
+  const perSeg = selectCandidatesForSegments(base.entries, text, seenIds, 75)
+  candidates.push(...perSeg)
+
+  const result = analyzeTextLocally(text, candidates, explicitMeal, userState?.profile?.mealSchedule)
+  if (includeReferences) {
+    for (const item of result.items) {
+      item.isNewReference = Boolean(item.nutritionReference && !personalFoods.some((food) => food.id === item.foodId))
+    }
+  }
+  return result
+}
+
+export function matchTextWithFoodReferences(userState, text, mealHint) {
+  const result = analyzeTextLocally(text, FOOD_REFERENCES, mealHint, userState?.profile?.mealSchedule)
+  if (!result.allSegmentsMatched || !preservesFoodTraits(text, result.items.map((item) => item.name))) return null
+  for (const item of result.items) {
+    item.isNewReference = !(userState?.customFoods || []).some((food) => food.id === item.foodId)
+  }
+  return { ...result, isLocalFallback: false, summary: 'КБЖУ взяты из справочника для указанного варианта приготовления.' }
+}
+
+export function makePhotoFingerprint(imageBase64, captionText = '') {
+  const normalizedCaption = normalizeRuText(captionText)
+  return crypto
+    .createHash('sha256')
+    .update(`photo-analysis-v3\n${String(imageBase64 || '')}\n${normalizedCaption}`)
+    .digest('hex')
+}
+
+export async function getPhotoAnalysisCache(imageBase64, captionText = '') {
+  if (!imageBase64 || typeof imageBase64 !== 'string') return null
+  const key = makePhotoFingerprint(imageBase64, captionText)
+  const pool = await getPool()
+  const res = await pool.query('SELECT result FROM photo_analysis_cache WHERE fingerprint = $1', [key])
+  if (res.rowCount === 0) return null
+  const entry = res.rows[0].result
+  if (!entry || !Array.isArray(entry.items)) return null
+  return {
+    ...entry,
+    items: entry.items.map((it) => ({ ...it })),
+    fromPhotoCache: true,
+  }
+}
+
+export async function savePhotoAnalysisCache(imageBase64, captionText = '', result) {
+  if (!imageBase64 || !result || !Array.isArray(result.items) || result.items.length === 0) return
+  const key = makePhotoFingerprint(imageBase64, captionText)
+  const payload = {
+    cachedAt: new Date().toISOString(),
+    needsClarification: Boolean(result.needsClarification),
+    clarificationQuestion: result.clarificationQuestion || '',
+    confidence: result.confidence ?? 0.9,
+    summary: result.summary || '',
+    items: result.items.map((it) => ({ ...it })),
+  }
+  const pool = await getPool()
+  await pool.query(
+    `INSERT INTO photo_analysis_cache (fingerprint, result, created_at)
+     VALUES ($1, $2::jsonb, NOW())
+     ON CONFLICT (fingerprint) DO UPDATE SET result = EXCLUDED.result, created_at = NOW()`,
+    [key, JSON.stringify(payload)],
+  )
+}
+
+function analyzedPortion(item, grams) {
+  const factor = grams / 100
+  return {
+    ...item,
+    grams,
+    kcal: Math.round(item.kcalPer100 * factor),
+    protein: round1(item.proteinPer100 * factor),
+    fat: round1(item.fatPer100 * factor),
+    carbs: round1(item.carbsPer100 * factor),
+    fiber: round1(item.fiberPer100 * factor),
+  }
+}
+
+async function groundAnalyzedItemWithCatalog(userState, aiItem, hasImage) {
+  if (!aiItem?.name) return null
+  const matched = await matchTextWithFullCatalog(userState, aiItem.name, undefined, true)
+  const catalogNameMatches = (name) =>
+    hasImage ? matchesPhotoFoodName(aiItem.name, name) : preservesFoodTraits(aiItem.name, [name])
+  if (
+    matched.allSegmentsMatched &&
+    matched.items.length === 1 &&
+    matched.items[0].confidence >= 0.85 &&
+    catalogNameMatches(matched.items[0].name)
+  ) {
+    const ref = matched.items[0]
+    return analyzedPortion(
+      {
+        ...ref,
+        alternatives: hasImage ? ref.alternatives?.filter((option) => catalogNameMatches(option.name)) : ref.alternatives,
+        confidence: Math.min(aiItem.confidence ?? ref.confidence, ref.confidence),
+        photoLocation: aiItem.location || aiItem.photoLocation,
+        portionNeedsReview: !aiItem.grams,
+        portionNote: aiItem.grams ? 'Проверьте вес порции.' : 'Указан обычный вес порции. Проверьте его.',
+        groundedFromCatalog: true,
+      },
+      aiItem.grams || ref.grams,
+    )
+  }
+  return null
+}
+
+// Для общих названий берём средние по сопоставимым позициям каталога.
+const PHOTO_CATALOG_PROFILES = [
+  [/^(?:мелк\S*\s+|копчен\S*\s+)*рыб\S*.*копч|^копчен\S*\s+(?:мелк\S*\s+)?рыб/i,
+    ['fish-mackerel-smoked', 'off-4607010737788', 'off-0099990001624']],
+  [/^рыб\S*.*(?:вялен|сушен)|^(?:вялен|сушен)\S*\s+(?:мелк\S*\s+)?рыб/i,
+    ['off-0099990000169', 'off-4607132001743']],
+  [/^шашлык(?!.*(?:свин|кур|говя|баран|теля|индей|рыб))[\s\S]*$/i,
+    ['meat-shashlik-pork', 'meat-shashlik-chicken', 'meat-shashlik-lamb']],
+  [/^(?:свеж\S*\s+|рублен\S*\s+|нарезан\S*\s+|зелен\S*\s+)*зелень(?:$|\s+(?:свеж|рублен|нарезан))/i,
+    ['veg-spinach-arugula', 'off-0099990004553']],
+  [/^(?:свеж\S*\s+)?лук репчат\S*(?:\s+свеж\S*)?$/i, ['off-0099990001639']],
+  [/^салат(?: овощн\S*| из (?:помидор\S* и огурц\S*|огурц\S* и помидор\S*))$/i, ['veg-salad-mix']],
+]
+
+function photoNutritionValues(value) {
+  if (!value) return null
+  const { kcalPer100, proteinPer100, fatPer100, carbsPer100, fiberPer100 } = value
+  const isAmount = (n, max) => Number.isFinite(n) && n >= 0 && n <= max
+  const macros = [proteinPer100, fatPer100, carbsPer100]
+  if (
+    !isAmount(kcalPer100, 900) ||
+    !macros.every((n) => isAmount(n, 100)) ||
+    macros.reduce((sum, n) => sum + n, 0) > 100 ||
+    (kcalPer100 === 0 && macros.some((n) => n > 0))
+  ) {
+    return null
+  }
+  return { kcalPer100, proteinPer100, fatPer100, carbsPer100, fiberPer100: isAmount(fiberPer100, 100) ? fiberPer100 : 0 }
+}
+
+async function estimateAnalyzedPhotoItem(userState, item, catalogMatch) {
+  const profile = PHOTO_CATALOG_PROFILES.find(([pattern]) => pattern.test(normalizeRuText(item.name)))
+  const foods = profile ? (await getFoodsByIds(userState, profile[1])).filter((food) => photoNutritionValues(food)) : []
+  const average = (key) => round1(foods.reduce((sum, food) => sum + (food[key] || 0), 0) / foods.length)
+  const catalogValues = foods.length
+    ? {
+        kcalPer100: Math.round(average('kcalPer100')),
+        proteinPer100: average('proteinPer100'),
+        fatPer100: average('fatPer100'),
+        carbsPer100: average('carbsPer100'),
+        fiberPer100: average('fiberPer100'),
+      }
+    : photoNutritionValues(catalogMatch)
+  const nutrition = catalogValues || photoNutritionValues(item.photoEstimate)
+  if (!nutrition) return null
+  const reference = foods[0] || catalogMatch
+  const estimateSource = catalogValues ? 'catalog' : 'assistant'
+  const portionNote = item.grams ? undefined : 'Вес порции предварительный. Укажите фактический вес, если он известен.'
+  return analyzedPortion(
+    {
+      name: item.name,
+      category: reference?.category || 'Готовые блюда',
+      iconKey: reference?.iconKey || 'dish',
+      confidence: item.confidence,
+      estimateSource,
+      photoLocation: item.location,
+      portionNeedsReview: !item.grams,
+      portionNote,
+      ...nutrition,
+    },
+    item.grams || reference?.defaultGrams || reference?.grams || 100,
+  )
+}
+
+export async function groundAnalyzeResultWithCatalog(userState, result, opts = {}) {
+  if (!result || !Array.isArray(result.items)) return result
+  const validMeals = ['breakfast', 'lunch', 'dinner', 'snack']
+  const schedule = userState?.profile?.mealSchedule
+  let mealType = result.mealType
+  if (opts.mealHint && validMeals.includes(opts.mealHint)) {
+    mealType = opts.mealHint
+  } else if (!validMeals.includes(mealType) || result.fromPhotoCache) {
+    const now = new Date()
+    const mins =
+      typeof opts.localMinutes === 'number'
+        ? opts.localMinutes
+        : (typeof opts.localHour === 'number' ? opts.localHour : now.getHours()) * 60 + now.getMinutes()
+    const baseHour = Math.floor((((mins % 1440) + 1440) % 1440) / 60)
+    const fakeDate = new Date(now.getFullYear(), now.getMonth(), now.getDate(), baseHour, mins % 60, 0, 0)
+    mealType = guessMealBySchedule(schedule, fakeDate)
+  }
+
+  const grounded = []
+  const unresolvedItems = []
+  for (const item of result.items) {
+    const reason = item.needsIdentification ? 'identification' : !item.grams ? 'portion' : null
+    const match = !reason || opts.hasImage ? await groundAnalyzedItemWithCatalog(userState, item, opts.hasImage) : null
+    const food = reason ? null : match
+    const calculated = food || (opts.hasImage ? await estimateAnalyzedPhotoItem(userState, item, match) : null)
+    if (calculated) {
+      grounded.push(calculated)
+    } else {
+      unresolvedItems.push({ name: item.name, location: item.location, reason: reason || 'catalog' })
+    }
+  }
+  const text = String(opts.text || '').trim()
+  const captionMismatch = Boolean(text && !preservesFoodTraits(text, grounded.map((item) => item.name)))
+  const items = captionMismatch && !opts.hasImage ? [] : grounded
+  const missing = items.length === 0 || unresolvedItems.length > 0
+  const hasEstimates = items.some((item) => item.estimateSource)
+  return {
+    mealType,
+    confidence: result.confidence,
+    fromPhotoCache: result.fromPhotoCache,
+    needsClarification: Boolean(missing || (!hasEstimates && (result.needsClarification || captionMismatch))),
+    clarificationQuestion: unresolvedItems.length
+      ? 'Уточните позиции ниже. В расчёт входят продукты, для которых удалось подобрать КБЖУ и вес.'
+      : missing || captionMismatch
+        ? 'Уточните название, способ приготовления или вес порции.'
+        : 'Проверьте распознанные блюда и укажите вес порции.',
+    summary: hasEstimates
+      ? 'КБЖУ и вес по фото приблизительны. Если нужно, поправьте вес или уточните продукт в его карточке.'
+      : 'КБЖУ на 100 г взяты из каталога или указанного справочника.',
+    items,
+    unresolvedItems,
+  }
+}
+
+export async function lookupBarcodeWithCache(userState, rawCode) {
+  const code = String(rawCode || '').replace(/\D/g, '')
+  if (!code) throw new Error('Укажите цифры штрихкода')
+
+  const local = await findBarcodeLocally(userState, code)
+  if (local) {
+    return {
+      product: {
+        code,
+        foodId: local.id,
+        name: local.name,
+        brand: local.brand || '',
+        stores: local.stores || [],
+        category: local.category || 'Готовые блюда',
+        iconKey: local.iconKey || 'dish',
+        imageUrl: local.imageUrl || null,
+        kcalPer100: local.kcalPer100,
+        proteinPer100: local.proteinPer100,
+        fatPer100: local.fatPer100,
+        carbsPer100: local.carbsPer100,
+        fiberPer100: local.fiberPer100,
+        defaultGrams: local.defaultGrams || 100,
+        fromCatalog: true,
+      },
+    }
+  }
+
+  const endpoints = [
+    `https://ru.openfoodfacts.org/api/v2/product/${encodeURIComponent(code)}.json?fields=product_name,product_name_ru,brands,stores,categories_tags,nutriments,image_front_small_url,serving_quantity`,
+    `https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(code)}.json?fields=product_name,product_name_ru,brands,stores,categories_tags,nutriments,image_front_small_url,serving_quantity`,
+  ]
+
+  let fetchedProduct = null
+  for (const url of endpoints) {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 7000)
+    try {
+      const r = await fetch(url, { signal: controller.signal, headers: { 'User-Agent': 'DIETICA/1.0' } })
+      if (!r.ok) continue
+      const data = await r.json()
+      if (data?.product) {
+        fetchedProduct = data.product
+        break
+      }
+    } catch {
+      // Переходим к следующему зеркалу
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  if (!fetchedProduct) return null
+
+  const n = fetchedProduct.nutriments || {}
+  const kcal100 = Math.round(
+    Number(n['energy-kcal_100g'] ?? n['energy-kcal'] ?? (n.energy_100g ? Number(n.energy_100g) / 4.184 : 0)),
+  )
+  const name = String(fetchedProduct.product_name_ru || fetchedProduct.product_name || `Товар ${code}`).trim()
+  const brand = String(fetchedProduct.brands || '').split(',')[0].trim()
+  const stores = normalizeStoreList(fetchedProduct.stores)
+  const proteinPer100 = round1(n.proteins_100g ?? n.proteins)
+  const fatPer100 = round1(n.fat_100g ?? n.fat)
+  const carbsPer100 = round1(n.carbohydrates_100g ?? n.carbohydrates)
+  const fiberPer100 = round1(n.fiber_100g ?? n.fiber)
+  const defaultGrams = Math.round(Number(fetchedProduct.serving_quantity || 100)) || 100
+
+  let savedItem = null
+  try {
+    const contributed = await contributeFoodToCatalog({
+      name,
+      brand,
+      stores,
+      barcode: code,
+      category: 'Готовые блюда',
+      iconKey: 'dish',
+      kcalPer100: Math.max(0, kcal100),
+      proteinPer100,
+      fatPer100,
+      carbsPer100,
+      fiberPer100,
+      defaultGrams,
+      imageUrl: fetchedProduct.image_front_small_url || undefined,
+      source: 'barcode',
+    })
+    savedItem = contributed.item
+  } catch {
+    // Если КБЖУ неполные, возвращаем данные сканеру без сохранения в каталог
+  }
+
+  return {
+    product: {
+      code,
+      foodId: savedItem?.id,
+      name: savedItem?.name || name,
+      brand,
+      stores,
+      category: savedItem?.category || 'Готовые блюда',
+      iconKey: savedItem?.iconKey || 'dish',
+      imageUrl: fetchedProduct.image_front_small_url || null,
+      kcalPer100: Math.max(0, kcal100),
+      proteinPer100,
+      fatPer100,
+      carbsPer100,
+      fiberPer100,
+      defaultGrams,
+      fromCatalog: false,
+      savedToCatalog: Boolean(savedItem),
+    },
+  }
+}

@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <title>Лабораторные исследования</title>
+  <defs>
+    <linearGradient id="medCardRim" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#CBD5E1"/>
+      <stop offset="100%" stop-color="#94A3B8"/>
+    </linearGradient>
+    <linearGradient id="medCardFace" x1="10%" y1="0%" x2="90%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="65%" stop-color="#F1F5F9"/>
+      <stop offset="100%" stop-color="#DCFCE7"/>
+    </linearGradient>
+    <linearGradient id="crossRed" x1="15%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" stop-color="#FB7185"/>
+      <stop offset="48%" stop-color="#F43F5E"/>
+      <stop offset="100%" stop-color="#E11D48"/>
+    </linearGradient>
+    <linearGradient id="crossEdge" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#BE123C"/>
+      <stop offset="100%" stop-color="#881337"/>
+    </linearGradient>
+    <linearGradient id="medBadgeMint" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#34D399"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+    <filter id="medShadow" x="-15%" y="-15%" width="130%" height="135%">
+      <feDropShadow dx="0" dy="10" stdDeviation="8" flood-color="#042F2E" flood-opacity="0.30"/>
+    </filter>
+    <filter id="crossShadow" x="-20%" y="-20%" width="140%" height="145%">
+      <feDropShadow dx="0" dy="5" stdDeviation="4" flood-color="#881337" flood-opacity="0.32"/>
+    </filter>
+  </defs>
+
+  <g filter="url(#medShadow)">
+    <!-- Основа медицинской карточки-аптечки в стиле иконок DIETICA -->
+    <rect x="26" y="34" width="204" height="196" rx="46" fill="url(#medCardRim)"/>
+    <rect x="26" y="24" width="204" height="194" rx="46" fill="url(#medCardFace)"/>
+    <rect x="34" y="32" width="188" height="178" rx="38" fill="none" stroke="#FFFFFF" stroke-width="3" opacity="0.85"/>
+
+    <!-- Мягкий изумрудный фон-аура внутри карточки -->
+    <circle cx="128" cy="121" r="66" fill="#ECFDF5" stroke="#D1FAE5" stroke-width="2.5"/>
+
+    <!-- Объёмный медицинский крест -->
+    <g filter="url(#crossShadow)">
+      <!-- Нижняя грань объёма креста -->
+      <path d="M 108 70 H 148 Q 154 70 154 76 V 104 H 182 Q 188 104 188 110 V 142 Q 188 148 182 148 H 154 V 176 Q 154 182 148 182 H 108 Q 102 182 102 176 V 148 H 74 Q 68 148 68 142 V 110 Q 68 104 74 104 H 102 V 76 Q 102 70 108 70 Z" fill="url(#crossEdge)"/>
+      <!-- Лицевая часть креста -->
+      <path d="M 108 64 H 148 Q 154 64 154 70 V 98 H 182 Q 188 98 188 104 V 136 Q 188 142 182 142 H 154 V 170 Q 154 176 148 176 H 108 Q 102 176 102 170 V 142 H 74 Q 68 142 68 136 V 104 Q 68 98 74 98 H 102 V 70 Q 102 64 108 64 Z" fill="url(#crossRed)"/>
+      <!-- Блик сверху -->
+      <path d="M 110 70 H 146 V 80 H 110 Z" rx="4" fill="#FFE4E6" opacity="0.55"/>
+      <rect x="74" y="103" width="32" height="7" rx="3.5" fill="#FFE4E6" opacity="0.45"/>
+      <rect x="150" y="103" width="32" height="7" rx="3.5" fill="#FFE4E6" opacity="0.45"/>
+    </g>
+
+    <!-- Небольшая мятная капля/пульс в правом нижнем углу подчёркивает анализы -->
+    <circle cx="192" cy="184" r="24" fill="#FFFFFF"/>
+    <circle cx="192" cy="184" r="20" fill="url(#medBadgeMint)"/>
+    <path d="M 178 185 H 184 L 188 176 L 194 192 L 199 182 L 202 185 H 207" fill="none" stroke="#FFFFFF" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>

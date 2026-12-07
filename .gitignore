@@ -1,0 +1,12 @@
+node_modules
+dist
+data/*
+!data/catalog.json
+*.log
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+.DS_Store
+*.tmp
+*.bak

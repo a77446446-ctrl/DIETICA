@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <title>Дневник</title>
+  <defs>
+    <linearGradient id="coverGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#34D399"/>
+      <stop offset="55%" stop-color="#10B981"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+    <linearGradient id="coverEdge" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#047857"/>
+      <stop offset="100%" stop-color="#065F46"/>
+    </linearGradient>
+    <linearGradient id="pageLeft" x1="0%" y1="0%" x2="100%" y2="25%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="72%" stop-color="#ECFEFF"/>
+      <stop offset="100%" stop-color="#CBEAE3"/>
+    </linearGradient>
+    <linearGradient id="pageRight" x1="100%" y1="0%" x2="0%" y2="25%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="72%" stop-color="#ECFEFF"/>
+      <stop offset="100%" stop-color="#C6E7E0"/>
+    </linearGradient>
+    <linearGradient id="pageThickness" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#CBD5E1"/>
+      <stop offset="100%" stop-color="#94A3B8"/>
+    </linearGradient>
+    <linearGradient id="ribbonGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#0284C7"/>
+    </linearGradient>
+    <filter id="softShadow" x="-15%" y="-15%" width="130%" height="135%">
+      <feDropShadow dx="0" dy="10" stdDeviation="8" flood-color="#042F2E" flood-opacity="0.32"/>
+    </filter>
+  </defs>
+
+  <g filter="url(#softShadow)">
+    <!-- Задняя объёмная обложка книжки (полностью целая) -->
+    <rect x="16" y="48" width="224" height="172" rx="22" fill="url(#coverEdge)"/>
+    <rect x="16" y="42" width="224" height="168" rx="22" fill="url(#coverGrad)"/>
+
+    <!-- Толщина стопки страниц снизу -->
+    <path d="M 28 190 Q 78 178 128 196 Q 178 178 228 190 L 228 199 Q 178 188 128 205 Q 78 188 28 199 Z" fill="url(#pageThickness)"/>
+
+    <!-- Левая целая страница (симметрично скруглённый верх, выгнутый переплёт) -->
+    <path d="M 28 56 C 28 45 36 38 48 38 C 76 38 108 42 128 58 L 128 194 C 106 178 72 178 40 186 C 32 188 28 183 28 174 Z" fill="url(#pageLeft)"/>
+
+    <!-- Правая целая страница (симметрично скруглённая и целая без вырезов!) -->
+    <path d="M 228 56 C 228 45 220 38 208 38 C 180 38 148 42 128 58 L 128 194 C 150 178 184 178 216 186 C 224 188 228 183 228 174 Z" fill="url(#pageRight)"/>
+
+    <!-- Центральная тень переплёта -->
+    <rect x="124" y="57" width="8" height="137" fill="#0F766E" opacity="0.22" rx="3"/>
+
+    <!-- Мягкие строки записей на левой странице -->
+    <rect x="46" y="72" width="58" height="10" rx="5" fill="#10B981" opacity="0.35"/>
+    <rect x="46" y="96" width="64" height="9" rx="4.5" fill="#64748B" opacity="0.28"/>
+    <rect x="46" y="118" width="52" height="9" rx="4.5" fill="#64748B" opacity="0.28"/>
+    <rect x="46" y="140" width="60" height="9" rx="4.5" fill="#64748B" opacity="0.28"/>
+
+    <!-- Мягкие строки записей на правой странице -->
+    <rect x="146" y="72" width="58" height="10" rx="5" fill="#06B6D4" opacity="0.35"/>
+    <rect x="146" y="96" width="62" height="9" rx="4.5" fill="#64748B" opacity="0.28"/>
+    <rect x="146" y="118" width="48" height="9" rx="4.5" fill="#64748B" opacity="0.28"/>
+    <rect x="146" y="140" width="56" height="9" rx="4.5" fill="#64748B" opacity="0.28"/>
+
+    <!-- Целая аккуратная закладка по центру/справа не нарушающая угол страницы -->
+    <path d="M 164 38 L 188 38 L 188 102 L 176 92 L 164 102 Z" fill="url(#ribbonGrad)"/>
+    <path d="M 164 38 L 170 38 L 170 97 L 164 102 Z" fill="#BAE6FD" opacity="0.5"/>
+  </g>
+</svg>

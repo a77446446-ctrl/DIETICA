@@ -1,0 +1,1892 @@
+import React, { useEffect, useRef, useState } from 'react'
+import type {
+  AiPublicStatus,
+  AnalyzedFoodDraft,
+  AnalyzeFoodResponse,
+  DiaryEntry,
+  FoodAlternativeOption,
+  FoodItem,
+  MealSchedule,
+  MealType,
+  UserProfile,
+} from '@/types'
+import { DEFAULT_MEAL_SCHEDULE, MEAL_LABELS, analyzeTextLocally, canAutoLogFood, guessMealBySchedule } from '@/lib/nutrition'
+import { evaluateFoodAgainstHealth } from '@/lib/healthLabs'
+import { api } from '@/lib/api'
+import { FoodArt } from './FoodArt'
+import { KaloriumIcon } from './KaloriumIcons'
+import { LabAdvice } from './LabAdvice'
+
+interface AiAssistantModalProps {
+  open: boolean
+  initialMode: 'camera' | 'voice' | 'barcode'
+  mealHint?: MealType
+  initialQuery?: string
+  autoStartVoice?: boolean
+  mealSchedule?: MealSchedule
+  profile?: UserProfile
+  selectedDate: string
+  aiStatus: AiPublicStatus
+  allFoods: FoodItem[]
+  onClose: () => void
+  onSaveItems: (
+    items: Array<Partial<DiaryEntry> & { mealType: MealType; date: string; name: string }>,
+    replaceIds?: string[],
+  ) => Promise<DiaryEntry[]>
+  onDeleteItems: (ids: string[]) => Promise<void>
+  onCatalogUpdated?: (catalogTotal?: number, communityCount?: number) => void
+  onNotify?: (msg: string) => void
+}
+
+type HistoryTurn = { role: 'user' | 'assistant'; text?: string; imageBase64?: string }
+
+const IDLE_BARS = [9, 12, 16, 20, 24, 20, 16, 12, 9]
+const ESTIMATE_LABEL = { catalog: 'Оценка по каталогу', assistant: 'Оценка ассистента' } as const
+
+function compressImageDataUrl(source: HTMLVideoElement | HTMLImageElement, maxSide = 768): string {
+  const w = source instanceof HTMLVideoElement ? source.videoWidth : source.naturalWidth
+  const h = source instanceof HTMLVideoElement ? source.videoHeight : source.naturalHeight
+  const scale = Math.min(1, maxSide / Math.max(w || 1, h || 1))
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.max(1, Math.round(w * scale))
+  canvas.height = Math.max(1, Math.round(h * scale))
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return ''
+  ctx.drawImage(source, 0, 0, canvas.width, canvas.height)
+  return canvas.toDataURL('image/jpeg', 0.78)
+}
+
+function fileToCompressedDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => {
+      const img = new Image()
+      img.onload = () => resolve(compressImageDataUrl(img))
+      img.onerror = () => reject(new Error('Не удалось прочитать изображение'))
+      img.src = String(reader.result)
+    }
+    reader.onerror = () => reject(new Error('Ошибка чтения файла'))
+    reader.readAsDataURL(file)
+  })
+}
+
+export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
+  open,
+  initialMode,
+  mealHint,
+  initialQuery,
+  autoStartVoice,
+  mealSchedule,
+  profile,
+  selectedDate,
+  aiStatus,
+  allFoods,
+  onClose,
+  onSaveItems,
+  onDeleteItems,
+  onCatalogUpdated,
+  onNotify,
+}) => {
+  const schedule = mealSchedule || DEFAULT_MEAL_SCHEDULE
+  const analysisEpoch = useRef(0)
+  const dialogRef = useRef<HTMLDialogElement>(null)
+
+  useEffect(() => {
+    const dialog = dialogRef.current
+    if (!open || !dialog) return
+    dialog.showModal()
+    return () => dialog.close()
+  }, [open])
+  const [mode, setMode] = useState<'camera' | 'voice' | 'barcode'>(initialMode)
+  const [textInput, setTextInput] = useState('')
+  const [clarifyInput, setClarifyInput] = useState('')
+  const clarifyField = useRef<HTMLInputElement>(null)
+  const [lastQueryText, setLastQueryText] = useState('')
+  const [capturedImage, setCapturedImage] = useState<string | null>(null)
+  const [cameraActive, setCameraActive] = useState(false)
+  const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment')
+  const [cameraError, setCameraError] = useState('')
+  const [listening, setListening] = useState(false)
+  const [speechSupported, setSpeechSupported] = useState(false)
+  const [barcodeDetectorSupported, setBarcodeDetectorSupported] = useState(false)
+  const [secureContextOk, setSecureContextOk] = useState(true)
+  const [barLevels, setBarLevels] = useState<number[]>(IDLE_BARS)
+  const [soundActive, setSoundActive] = useState(false)
+  const [hasLiveMeter, setHasLiveMeter] = useState(false)
+  const [loading, setLoading] = useState(false)
+  const [errorMsg, setErrorMsg] = useState('')
+  const [savingDraft, setSavingDraft] = useState(false)
+  const [saveError, setSaveError] = useState('')
+
+  const [autoLog, setAutoLog] = useState(aiStatus.autoLog)
+  const [mealChoice, setMealChoice] = useState<'auto' | MealType>(mealHint || 'auto')
+  const [result, setResult] = useState<AnalyzeFoodResponse | null>(null)
+  const [draftItems, setDraftItems] = useState<AnalyzedFoodDraft[]>([])
+  const [chosenMeal, setChosenMeal] = useState<MealType>(mealHint || guessMealBySchedule(schedule))
+  const [history, setHistory] = useState<HistoryTurn[]>([])
+  const [autoSavedIds, setAutoSavedIds] = useState<string[]>([])
+  const [manualSaved, setManualSaved] = useState(false)
+  const [barcodeSaved, setBarcodeSaved] = useState(false)
+  const [savingBarcode, setSavingBarcode] = useState(false)
+  const saving = savingDraft || savingBarcode
+
+  // Штрихкод
+  const [barcodeInput, setBarcodeInput] = useState('')
+  const [barcodeProduct, setBarcodeProduct] = useState<{
+    code: string
+    foodId?: string
+    name: string
+    brand: string
+    stores?: string[]
+    category?: string
+    iconKey?: FoodItem['iconKey']
+    imageUrl: string | null
+    kcalPer100: number
+    proteinPer100: number
+    fatPer100: number
+    carbsPer100: number
+    fiberPer100: number
+    grams: number
+    fromCatalog?: boolean
+    savedToCatalog?: boolean
+  } | null>(null)
+  const [barcodeMissingCode, setBarcodeMissingCode] = useState('')
+  const [missingForm, setMissingForm] = useState({
+    name: '',
+    brand: '',
+    store: '',
+    kcal: '',
+    prot: '',
+    fat: '',
+    carbs: '',
+    grams: '100',
+  })
+  const [savingMissingBarcode, setSavingMissingBarcode] = useState(false)
+
+  const videoRef = useRef<HTMLVideoElement | null>(null)
+  const streamRef = useRef<MediaStream | null>(null)
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const recognitionRef = useRef<any>(null)
+  const audioCtxRef = useRef<AudioContext | null>(null)
+  const audioStreamRef = useRef<MediaStream | null>(null)
+  const audioRafRef = useRef<number | null>(null)
+  const speechBurstUntilRef = useRef<number>(0)
+
+  useEffect(() => {
+    const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
+    setSpeechSupported(Boolean(SpeechRec))
+    setBarcodeDetectorSupported(typeof (window as any).BarcodeDetector === 'function')
+    setSecureContextOk(typeof window === 'undefined' ? true : window.isSecureContext !== false)
+  }, [])
+
+  const stopAudioMeter = () => {
+    if (audioRafRef.current) {
+      cancelAnimationFrame(audioRafRef.current)
+      audioRafRef.current = null
+    }
+    if (audioStreamRef.current) {
+      for (const track of audioStreamRef.current.getTracks()) {
+        track.stop()
+      }
+      audioStreamRef.current = null
+    }
+    if (audioCtxRef.current) {
+      try {
+        void audioCtxRef.current.close()
+      } catch {
+        // ignore
+      }
+      audioCtxRef.current = null
+    }
+    setHasLiveMeter(false)
+    setSoundActive(false)
+    setBarLevels(IDLE_BARS)
+  }
+
+  const startAudioMeter = async () => {
+    stopAudioMeter()
+    if (!navigator.mediaDevices?.getUserMedia) return
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true },
+        video: false,
+      })
+      audioStreamRef.current = stream
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext
+      if (!AudioCtx) return
+      const ctx = new AudioCtx()
+      audioCtxRef.current = ctx
+      const source = ctx.createMediaStreamSource(stream)
+      const analyser = ctx.createAnalyser()
+      analyser.fftSize = 64
+      analyser.smoothingTimeConstant = 0.65
+      source.connect(analyser)
+
+      const bins = new Uint8Array(analyser.frequencyBinCount)
+      setHasLiveMeter(true)
+
+      const tick = () => {
+        analyser.getByteFrequencyData(bins)
+        const now = Date.now()
+        const speechBurst = now < speechBurstUntilRef.current
+
+        let sum = 0
+        const nextBars: number[] = []
+        const indices = [1, 2, 3, 4, 5, 6, 8, 10, 12]
+        for (let i = 0; i < indices.length; i++) {
+          const val = bins[indices[i]] || 0
+          sum += val
+          const norm = val / 255
+          const jitter = speechBurst ? 10 + Math.random() * 14 : 0
+          nextBars.push(Math.round(Math.max(8, Math.min(46, 8 + norm * 38 + jitter))))
+        }
+        const avg = sum / indices.length
+        setSoundActive(avg > 14 || speechBurst)
+        setBarLevels(nextBars)
+        audioRafRef.current = requestAnimationFrame(tick)
+      }
+      audioRafRef.current = requestAnimationFrame(tick)
+    } catch {
+      // Если браузер не дал параллельный аудиопоток, остаётся анимация от SpeechRecognition
+      setHasLiveMeter(false)
+    }
+  }
+
+  useEffect(() => {
+    analysisEpoch.current++
+    setLoading(false)
+    setSaveError('')
+    if (!open) {
+      stopCamera()
+      stopListening()
+      setCapturedImage(null)
+      setResult(null)
+      setDraftItems([])
+      setHistory([])
+      setAutoSavedIds([])
+      setManualSaved(false)
+      setTextInput('')
+      setClarifyInput('')
+      setLastQueryText('')
+      setErrorMsg('')
+      setBarcodeProduct(null)
+      return
+    }
+    setMode(initialMode)
+    setMealChoice(mealHint || 'auto')
+    setChosenMeal(mealHint || guessMealBySchedule(schedule))
+    setAutoLog(aiStatus.autoLog)
+    setCapturedImage(null)
+    setResult(null)
+    setDraftItems([])
+    setHistory([])
+    setAutoSavedIds([])
+    setManualSaved(false)
+    setErrorMsg('')
+
+    if (initialQuery) {
+      setTextInput(initialQuery)
+      void runAnalysis({ text: initialQuery })
+    } else if (autoStartVoice && initialMode === 'voice') {
+      const timer = window.setTimeout(() => {
+        startVoiceDictation('main')
+      }, 120)
+      return () => window.clearTimeout(timer)
+    }
+  }, [open, initialMode, mealHint, initialQuery, autoStartVoice, aiStatus.autoLog])
+
+  useEffect(() => {
+    return () => {
+      analysisEpoch.current++
+      stopCamera()
+      stopListening()
+    }
+  }, [])
+
+  useEffect(() => {
+    if (open && (mode === 'barcode' || (mode === 'camera' && aiStatus.configured)) && !capturedImage) {
+      void startCamera()
+    } else {
+      stopCamera()
+    }
+    return () => stopCamera()
+  }, [open, mode, facingMode, capturedImage, aiStatus.configured])
+
+  const stopCamera = () => {
+    if (streamRef.current) {
+      for (const track of streamRef.current.getTracks()) {
+        track.stop()
+      }
+      streamRef.current = null
+    }
+    setCameraActive(false)
+  }
+
+  const startCamera = async () => {
+    setCameraError('')
+    if (!secureContextOk) {
+      setCameraError('Живая камера доступна только по защищённому HTTPS-соединению — нажмите «Выбрать фото», чтобы загрузить снимок.')
+      return
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setCameraError('Камера недоступна в этом окне — выберите фото из файла или телефона.')
+      return
+    }
+    try {
+      stopCamera()
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode, width: { ideal: 1280 }, height: { ideal: 960 } },
+        audio: false,
+      })
+      streamRef.current = stream
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream
+        await videoRef.current.play()
+      }
+      setCameraActive(true)
+    } catch {
+      setCameraError('Не удалось открыть живую камеру (можно нажать «Выбрать фото» — на телефоне это тоже открывает камеру).')
+    }
+  }
+
+  const stopListening = () => {
+    try {
+      recognitionRef.current?.stop()
+    } catch {
+      // ignore
+    }
+    setListening(false)
+    stopAudioMeter()
+  }
+
+  const startVoiceDictation = (target: 'main' | 'clarify') => {
+    if (!secureContextOk) {
+      setErrorMsg('Голосовой ввод через микрофон работает только по HTTPS. Введите блюдо текстом в строку ниже.')
+      return
+    }
+    const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
+    if (!SpeechRec) {
+      setErrorMsg('Голосовой ввод поддерживается в Chrome, Edge и Safari. Можно просто написать текстом.')
+      return
+    }
+    if (listening) {
+      stopListening()
+      return
+    }
+    setErrorMsg('')
+    const rec = new SpeechRec()
+    rec.lang = 'ru-RU'
+    rec.interimResults = true
+    rec.continuous = false
+    recognitionRef.current = rec
+    setListening(true)
+    void startAudioMeter()
+
+    let finalTranscript = ''
+    rec.onresult = (event: any) => {
+      speechBurstUntilRef.current = Date.now() + 550
+      setSoundActive(true)
+      let interim = ''
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const piece = event.results[i][0].transcript
+        if (event.results[i].isFinal) finalTranscript += `${piece} `
+        else interim += piece
+      }
+      const combined = (finalTranscript + interim).trim()
+      if (target === 'main') setTextInput(combined)
+      else setClarifyInput(combined)
+    }
+    rec.onerror = () => {
+      setListening(false)
+      stopAudioMeter()
+    }
+    rec.onend = () => {
+      setListening(false)
+      stopAudioMeter()
+      const spoken = finalTranscript.trim()
+      if (spoken && target === 'main') {
+        void runAnalysis({ text: spoken, image: mode === 'camera' ? capturedImage || undefined : undefined })
+      } else if (spoken && target === 'clarify') {
+        void handleClarifySubmit(spoken)
+      }
+    }
+    try {
+      rec.start()
+    } catch {
+      setListening(false)
+      stopAudioMeter()
+    }
+  }
+
+  const persistAutoLogIfReady = async (
+    response: AnalyzeFoodResponse,
+    sourceKind: DiaryEntry['source'],
+    imageThumb: string | null,
+    previousIds: string[],
+    epoch: number,
+  ) => {
+    if (!autoLog || !canAutoLogFood(response, profile, aiStatus.autoLogConfidence || 0.7)) return
+
+    const created = await onSaveItems(
+      response.items.map((item) => ({
+        date: selectedDate,
+        mealType: response.mealType,
+        foodId: item.foodId || null,
+        name: item.name,
+        category: item.category,
+        iconKey: item.iconKey,
+        imageDataUrl: item.imageUrl || imageThumb,
+        grams: item.grams,
+        kcalPer100: item.kcalPer100,
+        proteinPer100: item.proteinPer100,
+        fatPer100: item.fatPer100,
+        carbsPer100: item.carbsPer100,
+        fiberPer100: item.fiberPer100,
+        source: sourceKind,
+        confidence: item.confidence,
+        note: item.portionNote || response.summary,
+      })),
+      previousIds,
+    )
+    if (epoch !== analysisEpoch.current) return
+    setAutoSavedIds(created.map((c) => c.id))
+    setManualSaved(true)
+    onNotify?.(`Записано в «${MEAL_LABELS[response.mealType]}» (${response.items.length} поз.)`)
+  }
+
+  const runAnalysis = async (opts: {
+    text?: string
+    image?: string
+    isClarification?: boolean
+    forceAi?: boolean
+  }) => {
+    if (saving) return
+    const queryText = (opts.text || '').trim()
+    const imageToSend = opts.image ?? (mode === 'camera' ? capturedImage || undefined : undefined)
+    if (!queryText && !imageToSend) {
+      setErrorMsg('Сделайте фото или скажите/напишите, что вы съели.')
+      return
+    }
+
+    const epoch = ++analysisEpoch.current
+    const explicitMeal = mealChoice !== 'auto' ? mealChoice : mealHint
+    const currentNow = new Date()
+    const localMinutes = currentNow.getHours() * 60 + currentNow.getMinutes()
+    const sourceKind: DiaryEntry['source'] = imageToSend ? 'camera' : mode === 'voice' ? 'voice' : 'text'
+
+    const continueAi = opts.isClarification && result
+    const useAi = Boolean(opts.forceAi || continueAi || (aiStatus.configured && imageToSend))
+    if (queryText && (!opts.isClarification || !useAi)) {
+      setLastQueryText(queryText)
+    }
+
+    const sameDraft = opts.isClarification || opts.forceAi || (!imageToSend && queryText === lastQueryText)
+    const previousIds = sameDraft ? autoSavedIds : []
+    if (!sameDraft) setAutoSavedIds([])
+    setLoading(true)
+    setErrorMsg('')
+    setSaveError('')
+    setManualSaved(false)
+
+    try {
+      let response: AnalyzeFoodResponse | null = null
+
+      if (useAi) {
+        try {
+          response = await api.analyzeFood({
+            imageBase64: imageToSend,
+            text: queryText,
+            history: opts.isClarification ? history : [],
+            mealHint: explicitMeal,
+            localHour: currentNow.getHours(),
+            localMinutes,
+          })
+        } catch (aiErr) {
+          if (queryText) {
+            let localRes: AnalyzeFoodResponse
+            try {
+              localRes = await api.matchTextCatalog(queryText, explicitMeal)
+            } catch {
+              localRes = analyzeTextLocally(queryText, allFoods, explicitMeal, schedule)
+            }
+            response = {
+              ...localRes,
+              needsClarification: true,
+              clarificationQuestion: localRes.allSegmentsMatched
+                ? imageToSend
+                  ? 'Фото не удалось распознать. Проверьте блюда и порции, подобранные по подписи.'
+                  : 'Ассистент временно недоступен. Проверьте блюда и порции, подобранные по базе, перед сохранением.'
+                : 'Ассистент сейчас недоступен, а в базе не нашлось точного совпадения. Уточните состав и вес или выберите блюдо вручную.',
+            }
+          } else {
+            throw aiErr
+          }
+        }
+      } else {
+        if (imageToSend && !queryText) {
+          throw new Error(
+            'Ассистент «Диетика» на данный момент ограничен в работе. Повторите попытку позже или введите название блюда вручную, чтобы подобрать данные из базы.',
+          )
+        }
+        try {
+          response = await api.matchTextCatalog(queryText, explicitMeal)
+        } catch {
+          response = analyzeTextLocally(queryText, allFoods, explicitMeal, schedule)
+        }
+        if (imageToSend) {
+          response.needsClarification = true
+          if (response.allSegmentsMatched) {
+            response.clarificationQuestion = 'Распознавание фото недоступно. Проверьте блюда и порции, подобранные по подписи.'
+          }
+        }
+      }
+
+      if (epoch !== analysisEpoch.current) return
+      const respWithTotals = response as AnalyzeFoodResponse & { catalogTotal?: number; communityCount?: number }
+      if (respWithTotals.catalogTotal !== undefined) {
+        onCatalogUpdated?.(respWithTotals.catalogTotal, respWithTotals.communityCount)
+      }
+
+      if (mealChoice !== 'auto') response.mealType = mealChoice
+      const historyItems = [
+        ...response.items.map((item) => `${item.name}, ${item.grams} г`),
+        ...(response.unresolvedItems ?? []).map(({ name, location }) =>
+          `Требует уточнения: ${name}${location ? ` (${location})` : ''}`),
+      ]
+      const nextHistory: HistoryTurn[] = [
+        ...(opts.isClarification && useAi ? history : []),
+        { role: 'user', text: queryText || 'Фото блюда', imageBase64: !opts.isClarification ? imageToSend : undefined },
+        { role: 'assistant', text: historyItems.join('; ') || response.clarificationQuestion },
+      ]
+
+      setHistory(nextHistory)
+      setResult(response)
+      setDraftItems(response.items)
+      setChosenMeal(response.mealType)
+
+      await persistAutoLogIfReady(response, sourceKind, imageToSend || null, previousIds, epoch)
+    } catch (err) {
+      if (epoch !== analysisEpoch.current) return
+      const rawMsg = err instanceof Error ? err.message : ''
+      const friendlyMsg = /aborted|timeout|таймаут|превышено время|не ответил вовремя|не успел ответить вовремя/i.test(rawMsg)
+        ? imageToSend
+          ? 'Ассистент не успел распознать фото вовремя. Попробуйте добавить короткую подпись или повторить анализ.'
+          : 'Ассистент не успел завершить разбор вовремя. Можно повторить запрос или выбрать блюдо из базы.'
+        : rawMsg || 'Не удалось выполнить разбор'
+      setErrorMsg(friendlyMsg)
+    } finally {
+      if (epoch === analysisEpoch.current) setLoading(false)
+    }
+  }
+
+  const handleClarifySubmit = async (forcedText?: string) => {
+    const txt = (forcedText ?? clarifyInput).trim()
+    if (!txt) return
+    setClarifyInput('')
+    await runAnalysis({
+      text: txt,
+      image: mode === 'camera' ? capturedImage || undefined : undefined,
+      isClarification: true,
+    })
+  }
+
+  const clarifyProduct = (name: string, location?: string) => {
+    setClarifyInput(`${name}${location ? ` (${location})` : ''} — `)
+    clarifyField.current?.focus()
+  }
+
+  const handleTakeShot = () => {
+    if (!videoRef.current) return
+    const dataUrl = compressImageDataUrl(videoRef.current)
+    if (!dataUrl) return
+    setCapturedImage(dataUrl)
+    stopCamera()
+    void runAnalysis({ image: dataUrl, text: textInput.trim() || undefined })
+  }
+
+  const handleFilePicked = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    try {
+      const dataUrl = await fileToCompressedDataUrl(file)
+      setCapturedImage(dataUrl)
+      stopCamera()
+      void runAnalysis({ image: dataUrl, text: textInput.trim() || undefined })
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Не удалось загрузить фото')
+    }
+  }
+
+  const handleBarcodeLookup = async (codeOverride?: string) => {
+    const code = (codeOverride ?? barcodeInput).replace(/\D/g, '')
+    if (!code) {
+      setErrorMsg('Введите цифры штрихкода с упаковки')
+      return
+    }
+    setBarcodeSaved(false)
+    setBarcodeProduct(null)
+    setSaveError('')
+    setBarcodeMissingCode('')
+    setLoading(true)
+    setErrorMsg('')
+    try {
+      const res = await api.lookupBarcode(code)
+      const { product } = res
+      setBarcodeProduct({ ...product, grams: product.defaultGrams || 100 })
+      if (res.catalogTotal !== undefined) {
+        onCatalogUpdated?.(res.catalogTotal, res.communityCount)
+      }
+      if (product.savedToCatalog) {
+        onNotify?.('Товар найден и сохранён в общую базу «Диетика»')
+      }
+    } catch (err) {
+      const status = (err as { status?: number })?.status
+      setBarcodeProduct(null)
+      if (status === 404) {
+        setBarcodeMissingCode(code)
+        setMissingForm({ name: '', brand: '', store: '', kcal: '', prot: '', fat: '', carbs: '', grams: '100' })
+        setErrorMsg('')
+      } else {
+        setErrorMsg(err instanceof Error ? err.message : 'Штрихкод не найден')
+      }
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const handleSaveMissingBarcode = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!barcodeMissingCode || !missingForm.name.trim()) return
+    setSavingMissingBarcode(true)
+    setErrorMsg('')
+    try {
+      const stores = missingForm.store
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+      const grams = Math.max(1, Math.round(Number(missingForm.grams || 100)))
+      const contrib = await api.contributeFood({
+        name: missingForm.name.trim(),
+        brand: missingForm.brand.trim() || undefined,
+        stores: stores.length ? stores : undefined,
+        barcode: barcodeMissingCode,
+        category: 'Готовые блюда',
+        iconKey: 'dish',
+        kcalPer100: Math.max(0, Math.round(Number(missingForm.kcal || 0))),
+        proteinPer100: Math.max(0, Number(missingForm.prot || 0)),
+        fatPer100: Math.max(0, Number(missingForm.fat || 0)),
+        carbsPer100: Math.max(0, Number(missingForm.carbs || 0)),
+        fiberPer100: 0,
+        defaultGrams: grams,
+        source: 'barcode',
+      })
+      onCatalogUpdated?.(contrib.catalogTotal, contrib.communityCount)
+      const item = contrib.item
+      setBarcodeMissingCode('')
+      setBarcodeProduct({
+        code: barcodeMissingCode,
+        foodId: item.id,
+        name: item.name,
+        brand: item.brand || '',
+        stores: item.stores,
+        category: item.category,
+        iconKey: item.iconKey,
+        imageUrl: item.imageUrl || null,
+        kcalPer100: item.kcalPer100,
+        proteinPer100: item.proteinPer100,
+        fatPer100: item.fatPer100,
+        carbsPer100: item.carbsPer100,
+        fiberPer100: item.fiberPer100,
+        grams,
+        savedToCatalog: true,
+      })
+      onNotify?.('Товар добавлен в общую базу по штрихкоду')
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Не удалось сохранить товар в базу')
+    } finally {
+      setSavingMissingBarcode(false)
+    }
+  }
+
+  const scanBarcodeFromCamera = async () => {
+    const Detector = (window as any).BarcodeDetector
+    if (!Detector || !videoRef.current) {
+      setErrorMsg('Автосканер камеры поддерживается не во всех браузерах — просто введите цифры штрихкода ниже.')
+      return
+    }
+    try {
+      const detector = new Detector({ formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e'] })
+      const codes = await detector.detect(videoRef.current)
+      if (codes && codes.length > 0 && codes[0].rawValue) {
+        const found = String(codes[0].rawValue)
+        setBarcodeInput(found)
+        await handleBarcodeLookup(found)
+      } else {
+        setErrorMsg('Штрихкод не попал в фокус — поднесите ближе или введите цифры.')
+      }
+    } catch {
+      setErrorMsg('Не удалось считать штрихкод камерой — введите цифры вручную.')
+    }
+  }
+
+  const updateDraftGrams = (idx: number, newGrams: number) => {
+    setDraftItems((prev) =>
+      prev.map((item, i) => {
+        if (i !== idx) return item
+        const grams = Math.max(1, Math.round(newGrams))
+        const f = grams / 100
+        return {
+          ...item,
+          grams,
+          kcal: Math.round(item.kcalPer100 * f),
+          protein: Math.round(item.proteinPer100 * f * 10) / 10,
+          fat: Math.round(item.fatPer100 * f * 10) / 10,
+          carbs: Math.round(item.carbsPer100 * f * 10) / 10,
+          fiber: Math.round(item.fiberPer100 * f * 10) / 10,
+        }
+      }),
+    )
+    setManualSaved(false)
+  }
+
+  const handleSelectAlternative = async (idx: number, alt: FoodAlternativeOption) => {
+    const current = draftItems[idx]
+    if (!current) return
+    if (current.foodId === alt.foodId && current.name === alt.name) return
+
+    const nextDrafts = draftItems.map((item, i) => {
+      if (i !== idx) return item
+      const grams = item.grams || 100
+      const f = grams / 100
+      return {
+        ...item,
+        foodId: alt.foodId,
+        name: alt.name,
+        category: alt.category,
+        iconKey: alt.iconKey,
+        imageUrl: alt.imageUrl ?? null,
+        brand: alt.brand,
+        stores: alt.stores,
+        estimateSource: undefined,
+        nutritionReference: alt.nutritionReference,
+        isNewReference: Boolean(alt.nutritionReference && !allFoods.some((food) => food.id === alt.foodId)),
+        kcalPer100: alt.kcalPer100,
+        proteinPer100: alt.proteinPer100,
+        fatPer100: alt.fatPer100,
+        carbsPer100: alt.carbsPer100,
+        fiberPer100: alt.fiberPer100,
+        kcal: Math.round(alt.kcalPer100 * f),
+        protein: Math.round(alt.proteinPer100 * f * 10) / 10,
+        fat: Math.round(alt.fatPer100 * f * 10) / 10,
+        carbs: Math.round(alt.carbsPer100 * f * 10) / 10,
+        fiber: Math.round(alt.fiberPer100 * f * 10) / 10,
+        portionNote: item.portionNeedsReview ? 'Проверьте вес порции.' : undefined,
+      }
+    })
+
+    setDraftItems(nextDrafts)
+
+    if (autoSavedIds.length > 0 && manualSaved) {
+      await handleSaveManualOrUpdated(nextDrafts)
+    } else {
+      setManualSaved(false)
+    }
+  }
+
+  const handleSaveManualOrUpdated = async (items = draftItems) => {
+    if (items.length === 0 || saving) return
+    setSavingDraft(true)
+    setSaveError('')
+    try {
+      const created = await onSaveItems(
+        items.map((item) => ({
+          date: selectedDate,
+          mealType: chosenMeal,
+          foodId: item.foodId || null,
+          name: item.name,
+          category: item.category,
+          iconKey: item.iconKey,
+          imageDataUrl: item.imageUrl || capturedImage,
+          grams: item.grams,
+          kcalPer100: item.kcalPer100,
+          proteinPer100: item.proteinPer100,
+          fatPer100: item.fatPer100,
+          carbsPer100: item.carbsPer100,
+          fiberPer100: item.fiberPer100,
+          source: capturedImage ? 'camera' : mode === 'voice' ? 'voice' : 'text',
+          confidence: item.confidence,
+          note: item.estimateSource
+            ? [ESTIMATE_LABEL[item.estimateSource], item.portionNote].filter(Boolean).join('. ')
+            : item.portionNote || '',
+        })),
+        autoSavedIds,
+      )
+      setAutoSavedIds(created.map((c) => c.id))
+      setManualSaved(true)
+    } catch (error) {
+      setManualSaved(false)
+      setSaveError(error instanceof Error ? error.message : 'Не удалось записать в дневник')
+    } finally {
+      setSavingDraft(false)
+    }
+  }
+
+  const saveBarcodeToDiary = async () => {
+    if (!barcodeProduct || saving) return
+    setSavingBarcode(true)
+    setSaveError('')
+    const { brand, name } = barcodeProduct
+    const title = brand && !name.toLowerCase().includes(brand.toLowerCase()) ? `${name} (${brand})` : name
+    try {
+      await onSaveItems([{
+        date: selectedDate,
+        mealType: chosenMeal,
+        foodId: barcodeProduct.foodId || null,
+        name: title,
+        category: barcodeProduct.category || 'Магазинные товары',
+        iconKey: barcodeProduct.iconKey || 'dish',
+        imageDataUrl: barcodeProduct.imageUrl,
+        grams: barcodeProduct.grams,
+        kcalPer100: barcodeProduct.kcalPer100,
+        proteinPer100: barcodeProduct.proteinPer100,
+        fatPer100: barcodeProduct.fatPer100,
+        carbsPer100: barcodeProduct.carbsPer100,
+        fiberPer100: barcodeProduct.fiberPer100,
+        source: 'barcode',
+        confidence: 1,
+      }])
+      setBarcodeSaved(true)
+    } catch (error) {
+      setSaveError(error instanceof Error ? error.message : 'Не удалось записать в дневник')
+    } finally {
+      setSavingBarcode(false)
+    }
+  }
+
+  const undoDraftRecord = async () => {
+    setSavingDraft(true)
+    setSaveError('')
+    try {
+      await onDeleteItems(autoSavedIds)
+      setAutoSavedIds([])
+      setManualSaved(false)
+      onNotify?.('Запись отменена')
+    } catch (error) {
+      setSaveError(error instanceof Error ? error.message : 'Не удалось отменить запись')
+    } finally {
+      setSavingDraft(false)
+    }
+  }
+
+  const resetAll = () => {
+    analysisEpoch.current++
+    setLoading(false)
+    setCapturedImage(null)
+    setResult(null)
+    setDraftItems([])
+    setHistory([])
+    setAutoSavedIds([])
+    setManualSaved(false)
+    setErrorMsg('')
+    setSaveError('')
+    setBarcodeProduct(null)
+  }
+
+  const switchMode = (nextMode: 'camera' | 'voice' | 'barcode') => {
+    if (nextMode === mode) return
+    analysisEpoch.current++
+    setLoading(false)
+    if (listening) stopListening()
+    setMode(nextMode)
+    setErrorMsg('')
+    setSaveError('')
+    setBarcodeProduct(null)
+    setBarcodeSaved(false)
+    if (nextMode !== 'camera') {
+      setCapturedImage(null)
+    }
+    setResult(null)
+    setDraftItems([])
+    setHistory([])
+    setAutoSavedIds([])
+    setManualSaved(false)
+  }
+
+  const autoNowMeal = guessMealBySchedule(schedule)
+  const isBarcode = mode === 'barcode'
+  const isPhoto = Boolean(capturedImage)
+  const showDiaryAction = !loading && (isBarcode ? Boolean(barcodeProduct) : draftItems.length > 0)
+  const recorded = isBarcode ? barcodeSaved : manualSaved
+  const recordVerb = !isBarcode && autoSavedIds.length ? 'Обновить' : 'Записать'
+  const diaryAction = saving ? 'Записываем…' : recorded ? 'Готово' : `${recordVerb} в «${MEAL_LABELS[chosenMeal]}»`
+  const changeChosenMeal = (meal: MealType) => {
+    if (meal !== chosenMeal) setManualSaved(false)
+    setChosenMeal(meal)
+  }
+  const barcodeAdvice = barcodeProduct ? evaluateFoodAgainstHealth(barcodeProduct, profile) : null
+  const describedFoodAdvice = result?.needsClarification && draftItems.length === 0 && lastQueryText
+    ? evaluateFoodAgainstHealth({ name: lastQueryText }, profile)
+    : null
+
+  if (!open) return null
+
+  return (
+      <dialog ref={dialogRef} className="modal-sheet assistant-sheet no-print" aria-labelledby="assistant-title"
+        onCancel={(event) => event.preventDefault()}>
+        {/* Шапка */}
+        <div
+          className="assistant-header"
+        >
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-[var(--input-bg)] border border-[var(--glass-border)] grid place-items-center shrink-0">
+              <KaloriumIcon name="kalorium" className="w-6 h-6" />
+            </div>
+            <div>
+              <h3 id="assistant-title" className="text-[15px] font-bold text-[var(--text-primary)] leading-tight">Умное добавление еды</h3>
+              <p className="text-[11px] text-[var(--text-muted)]">
+                {aiStatus.configured
+                  ? 'Ассистент «Диетика» · фото, живой голос и автоподбор КБЖУ'
+                  : 'Поиск по локальной базе · голос и текст'}
+              </p>
+            </div>
+          </div>
+
+          <button type="button" onClick={onClose} disabled={saving} className="icon-btn assistant-close" aria-label="Закрыть" autoFocus>
+            <KaloriumIcon name="zakryt" className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Тело модалки */}
+        <div className="assistant-body" inert={saving}>
+          <div className="assistant-controls" role="group" aria-label="Настройки записи">
+            <div className="assistant-modes" role="group" aria-label="Способ добавления">
+              <button
+                type="button"
+                onClick={() => switchMode('camera')}
+                aria-pressed={mode === 'camera'}
+                className={`chip ${mode === 'camera' ? 'active' : ''}`}
+              >
+                <KaloriumIcon name="foto-edy" className="w-4 h-4" variant={mode === 'camera' ? 'on-accent' : 'default'} />
+                Фото еды
+              </button>
+              <button
+                type="button"
+                onClick={() => switchMode('voice')}
+                aria-pressed={mode === 'voice'}
+                className={`chip ${mode === 'voice' ? 'active' : ''}`}
+              >
+                <KaloriumIcon name="golos" className="w-4 h-4" variant={mode === 'voice' ? 'on-accent' : 'default'} />
+                Голос и текст
+              </button>
+              <button
+                type="button"
+                onClick={() => switchMode('barcode')}
+                aria-pressed={mode === 'barcode'}
+                className={`chip ${mode === 'barcode' ? 'active' : ''}`}
+              >
+                <KaloriumIcon name="shtrihkod" className="w-4 h-4" variant={mode === 'barcode' ? 'on-accent' : 'default'} />
+                Штрихкод
+              </button>
+            </div>
+
+            <label className="assistant-autolog">
+              <span className="switch">
+                <input type="checkbox" checked={autoLog} onChange={(e) => setAutoLog(e.target.checked)} />
+                <span className="switch-track">
+                  <span className="switch-thumb" />
+                </span>
+              </span>
+              <span>Автозапись</span>
+            </label>
+            <button
+              type="button"
+                disabled={isBarcode && barcodeSaved}
+                onClick={() => {
+                  setMealChoice('auto')
+                  changeChosenMeal(autoNowMeal)
+                }}
+              aria-pressed={mealChoice === 'auto'}
+              className={`chip assistant-auto-meal ${mealChoice === 'auto' ? 'active' : ''}`}
+            >
+              Авто по времени ({MEAL_LABELS[autoNowMeal]})
+            </button>
+            <div className="assistant-meals" role="group" aria-label="Куда записать">
+              {(['breakfast', 'lunch', 'dinner', 'snack'] as MealType[]).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  disabled={isBarcode && barcodeSaved}
+                  onClick={() => {
+                    setMealChoice(m)
+                    changeChosenMeal(m)
+                  }}
+                  className={`chip ${mealChoice === m ? 'active' : ''}`}
+                  aria-pressed={mealChoice === m}
+                >
+                  {MEAL_LABELS[m]}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* РЕЖИМ КАМЕРА / ФОТО */}
+          {mode === 'camera' && (
+            <div className="space-y-3">
+              {!aiStatus.configured ? (
+                <>
+                  <div className="scan-stage p-6 text-center space-y-3">
+                    <div className="w-12 h-12 mx-auto rounded-2xl bg-[var(--input-bg)] border border-[var(--glass-border)] grid place-items-center">
+                      <KaloriumIcon name="foto-edy" className="w-7 h-7" />
+                    </div>
+                    <div className="space-y-1 max-w-md mx-auto">
+                      <div className="text-sm font-bold text-[var(--text-primary)]">
+                        Определение блюд по фото сейчас ограничено
+                      </div>
+                      <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                        Ассистент «Диетика» на данный момент ограничен в работе. Попробуйте позже либо просто введите
+                        название вручную или продиктуйте голосом — расчёт подберётся из встроенной базы продуктов.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => switchMode('voice')}
+                        className="pill-btn accent flex-none px-4"
+                      >
+                        Ввести голосом или текстом
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      name="kalorium-camera-fallback-query"
+                      autoComplete="off"
+                      value={textInput}
+                      onChange={(e) => setTextInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') void runAnalysis({ text: textInput })
+                      }}
+                      placeholder="Быстрый ввод из базы: например, «куриные сердечки 200 г»"
+                      className="bio-input flex-1 text-sm"
+                    />
+                    <button
+                      type="button"
+                      disabled={loading || !textInput.trim()}
+                      onClick={() => void runAnalysis({ text: textInput })}
+                      className="pill-btn accent flex-none px-4"
+                    >
+                      Найти в базе
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  {!capturedImage ? (
+                    <div className="scan-stage w-full h-56 sm:h-64">
+                      <video ref={videoRef} playsInline muted className="w-full h-full object-cover" />
+                      {!cameraActive && (
+                        <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center bg-black/45">
+                          <p className="text-sm font-semibold text-white/90 max-w-xs">
+                            {cameraError || 'Включаем камеру...'}
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => fileInputRef.current?.click()}
+                            className="mt-4 pill-btn accent flex-none px-5 py-2.5"
+                          >
+                            <KaloriumIcon name="zagruzit-foto" className="w-4 h-4" />
+                            Выбрать фото или снять с телефона
+                          </button>
+                        </div>
+                      )}
+                      {cameraActive && (
+                        <div className="absolute bottom-3 inset-x-3 flex items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setFacingMode((m) => (m === 'environment' ? 'user' : 'environment'))}
+                            className="icon-btn bg-black/60 text-white border-white/20"
+                            title="Переключить камеру"
+                          >
+                            <KaloriumIcon name="pereklyuchit-kameru" className="w-5 h-5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleTakeShot}
+                            className="pill-btn accent flex-none px-6 py-2.5"
+                          >
+                            Снять и посчитать
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => fileInputRef.current?.click()}
+                            className="icon-btn bg-black/60 text-white border-white/20"
+                            title="Загрузить фото"
+                          >
+                            <KaloriumIcon name="zagruzit-foto" className="w-5 h-5" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="scan-stage w-full h-56 sm:h-64">
+                      {loading && <div className="laser-line scanning" />}
+                      <img
+                        src={capturedImage}
+                        alt="Снимок блюда"
+                        className="max-w-full max-h-full w-auto h-auto object-contain"
+                      />
+                      <button
+                        type="button"
+                        onClick={resetAll}
+                        className="absolute top-3 right-3 px-3 py-1.5 rounded-xl bg-black/70 border border-white/15 text-white text-xs font-semibold flex items-center gap-1.5 hover:bg-black/85 transition z-20"
+                      >
+                        <KaloriumIcon name="obnovit" className="w-3.5 h-3.5" />
+                        Переснять
+                      </button>
+                    </div>
+                  )}
+
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    onChange={handleFilePicked}
+                    className="hidden"
+                  />
+
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      name="kalorium-photo-caption"
+                      autoComplete="off"
+                      value={textInput}
+                      onChange={(e) => setTextInput(e.target.value)}
+                      placeholder="Подпись к фото (необязательно), например: «это домашний борщ, ~300 г»"
+                      className="bio-input flex-1 text-sm"
+                    />
+                    {capturedImage && (
+                      <button
+                        type="button"
+                        disabled={loading}
+                        onClick={() => void runAnalysis({ image: capturedImage, text: textInput })}
+                        className="pill-btn accent flex-none px-5"
+                      >
+                    Разобрать
+                      </button>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
+          {/* РЕЖИМ ГОЛОС И ТЕКСТ С ЖИВОЙ ЗВУКОВОЙ ВОЛНОЙ */}
+          {mode === 'voice' && (
+            <div className="space-y-3">
+              <div
+                className="assistant-voice-stage text-center rounded-2xl border transition-colors"
+                style={{
+                  background: listening ? 'var(--accent-soft)' : 'var(--input-bg)',
+                  borderColor: listening ? 'var(--accent-1)' : 'var(--glass-border)',
+                }}
+              >
+                <button
+                  type="button"
+                  disabled={!speechSupported || !secureContextOk}
+                  onClick={() => startVoiceDictation('main')}
+                  className={`assistant-mic mx-auto flex items-center justify-center text-white transition ${
+                    listening
+                      ? 'bg-[var(--c-danger)] mic-pulse'
+                      : !speechSupported || !secureContextOk
+                        ? 'icon-btn opacity-45 cursor-not-allowed'
+                        : 'icon-btn primary'
+                  }`}
+                  title={
+                    !secureContextOk
+                      ? 'Микрофон требует HTTPS'
+                      : !speechSupported
+                        ? 'Голосовой ввод не поддерживается этим браузером'
+                        : listening
+                          ? 'Остановить запись'
+                          : 'Включить микрофон'
+                  }
+                >
+                  {listening ? (
+                    <KaloriumIcon name="ostanovit-mikrofon" className="w-6 h-6" />
+                  ) : (
+                    <KaloriumIcon name="golos" className="w-7 h-7" variant="on-accent" />
+                  )}
+                </button>
+
+                {/* Живая звуковая волна */}
+                <div className={`waveform ${listening ? 'listening' : ''} ${listening && !hasLiveMeter ? 'idle-pulse' : ''}`}>
+                  {barLevels.map((h, i) => (
+                    <span
+                      key={i}
+                      className="wave-bar"
+                      style={{
+                        height: listening ? (hasLiveMeter ? `${h}px` : undefined) : '10px',
+                        opacity: listening ? (soundActive ? 1 : 0.65) : 0.35,
+                      }}
+                    />
+                  ))}
+                </div>
+
+                <div className="text-sm font-bold text-[var(--text-primary)]">
+                  {listening
+                    ? soundActive
+                      ? 'Слышу вас — распознаю речь...'
+                      : 'Слушаю... Начните говорить'
+                    : !secureContextOk
+                      ? 'Для микрофона нужен HTTPS — введите блюдо текстом ниже'
+                      : speechSupported
+                        ? 'Нажмите микрофон и продиктуйте блюдо'
+                        : 'Голос не поддерживается в этом браузере — введите текстом ниже'}
+                </div>
+
+                {listening && (
+                  <div className="mt-1.5 inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-[var(--input-bg)] border border-[var(--glass-border)]">
+                    <span
+                      className="dot"
+                      style={{
+                        background: soundActive ? 'var(--accent-1)' : 'var(--c-fat)',
+                        boxShadow: soundActive ? '0 0 8px var(--accent-1)' : 'none',
+                      }}
+                    />
+                    <span className="text-[var(--text-secondary)]">
+                      {soundActive ? 'Сигнал голоса поступает' : 'Ожидаю звук с микрофона'}
+                    </span>
+                  </div>
+                )}
+
+                <p className="text-xs text-[var(--text-muted)] max-w-md mx-auto mt-1.5">
+                  Например: «На обед тарелка борща 350 г со сметаной, два куска хлеба и яблоко»
+                </p>
+              </div>
+
+              <div className="assistant-voice-entry">
+                <input
+                  type="text"
+                  name="kalorium-voice-text-input"
+                  autoComplete="off"
+                  value={textInput}
+                  onChange={(e) => setTextInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') void runAnalysis({ text: textInput })
+                  }}
+                  placeholder="Напишите или продиктуйте блюдо и примерный вес..."
+                  className="bio-input min-w-0 text-sm"
+                />
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => void runAnalysis({ text: textInput })}
+                  className="pill-btn accent flex-none px-5"
+                >
+                  Разобрать
+                </button>
+              </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  'На завтрак 2 варёных яйца, овсянка на молоке 250 г и капучино',
+                  'На обед гречка 200 г, куриная грудка гриль 150 г и огурец',
+                  'Творог 5% 180 г и банан на перекус',
+                ].map((sample) => (
+                  <button
+                    key={sample}
+                    type="button"
+                    onClick={() => {
+                      setTextInput(sample)
+                      void runAnalysis({ text: sample })
+                    }}
+                    className="chip assistant-example"
+                  >
+                    {sample}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* РЕЖИМ ШТРИХКОД */}
+          {mode === 'barcode' && (
+            <div className="space-y-3">
+              <div className="scan-stage w-full h-48 relative">
+                <video ref={videoRef} playsInline muted className="w-full h-full object-cover" />
+                <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
+                  <div
+                    style={{
+                      width: 210,
+                      height: 96,
+                      border: '2px solid var(--accent-1)',
+                      borderRadius: 14,
+                      position: 'relative',
+                      overflow: 'hidden',
+                      display: 'grid',
+                      placeItems: 'center',
+                      background: 'rgba(6, 7, 10, 0.25)',
+                    }}
+                  >
+                    <div className="laser-line scanning" style={{ height: 2 }} />
+                    {!cameraActive && (
+                      <span className="text-[11px] text-white/75 px-3 text-center">
+                        {!barcodeDetectorSupported
+                          ? 'Автосканер не поддерживается браузером — введите цифры ниже'
+                          : 'Наведите камеру или введите цифры ниже'}
+                      </span>
+                    )}
+                  </div>
+                </div>
+                {cameraActive && barcodeDetectorSupported && (
+                  <button
+                    type="button"
+                    onClick={() => void scanBarcodeFromCamera()}
+                    className="absolute bottom-3 pill-btn accent flex-none px-4 py-1.5 z-20"
+                  >
+                    Считать штрихкод
+                  </button>
+                )}
+                {cameraActive && !barcodeDetectorSupported && (
+                  <span className="absolute bottom-2.5 text-[11px] px-3 py-1 rounded-full bg-black/70 text-white/85 z-20">
+                    В этом браузере введите цифры штрихкода вручную
+                  </span>
+                )}
+              </div>
+
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={barcodeInput}
+                  onChange={(e) => setBarcodeInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') void handleBarcodeLookup()
+                  }}
+                  placeholder="Цифры штрихкода (например, 4607025392408)"
+                  className="bio-input mono flex-1 text-sm"
+                />
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => void handleBarcodeLookup()}
+                  className="pill-btn accent flex-none px-5"
+                >
+                  Найти
+                </button>
+              </div>
+
+              {barcodeMissingCode && !barcodeProduct && (
+                <form
+                  onSubmit={handleSaveMissingBarcode}
+                  className="rounded-2xl p-4 border border-[var(--glass-border-hover)] bg-[var(--input-bg)] space-y-3"
+                >
+                  <div className="text-xs font-bold text-[var(--text-primary)]">
+                    Штрихкод <span className="mono">{barcodeMissingCode}</span> ещё не найден — добавьте товар в общую базу
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <input
+                      type="text"
+                      required
+                      value={missingForm.name}
+                      onChange={(e) => setMissingForm((f) => ({ ...f, name: e.target.value }))}
+                      placeholder="Название с упаковки"
+                      className="bio-input text-xs sm:col-span-3"
+                    />
+                    <input
+                      type="text"
+                      value={missingForm.brand}
+                      onChange={(e) => setMissingForm((f) => ({ ...f, brand: e.target.value }))}
+                      placeholder="Бренд (напр. ВкусВилл)"
+                      className="bio-input text-xs"
+                    />
+                    <input
+                      type="text"
+                      list="kalorium-popular-stores"
+                      value={missingForm.store}
+                      onChange={(e) => setMissingForm((f) => ({ ...f, store: e.target.value }))}
+                      placeholder="Магазин (напр. Пятёрочка)"
+                      className="bio-input text-xs sm:col-span-2"
+                    />
+                    <datalist id="kalorium-popular-stores">
+                      <option value="Пятёрочка" />
+                      <option value="Магнит" />
+                      <option value="ВкусВилл" />
+                      <option value="Перекрёсток" />
+                      <option value="Лента" />
+                      <option value="Ашан" />
+                      <option value="Дикси" />
+                      <option value="Самокат" />
+                    </datalist>
+                  </div>
+                  <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
+                    <input
+                      type="number"
+                      required
+                      min={0}
+                      value={missingForm.kcal}
+                      onChange={(e) => setMissingForm((f) => ({ ...f, kcal: e.target.value }))}
+                      placeholder="Ккал/100г"
+                      className="bio-input mono text-xs"
+                    />
+                    <input
+                      type="number"
+                      step="0.1"
+                      min={0}
+                      value={missingForm.prot}
+                      onChange={(e) => setMissingForm((f) => ({ ...f, prot: e.target.value }))}
+                      placeholder="Белки"
+                      className="bio-input mono text-xs"
+                    />
+                    <input
+                      type="number"
+                      step="0.1"
+                      min={0}
+                      value={missingForm.fat}
+                      onChange={(e) => setMissingForm((f) => ({ ...f, fat: e.target.value }))}
+                      placeholder="Жиры"
+                      className="bio-input mono text-xs"
+                    />
+                    <input
+                      type="number"
+                      step="0.1"
+                      min={0}
+                      value={missingForm.carbs}
+                      onChange={(e) => setMissingForm((f) => ({ ...f, carbs: e.target.value }))}
+                      placeholder="Углев."
+                      className="bio-input mono text-xs"
+                    />
+                    <input
+                      type="number"
+                      min={1}
+                      value={missingForm.grams}
+                      onChange={(e) => setMissingForm((f) => ({ ...f, grams: e.target.value }))}
+                      placeholder="Порция г"
+                      className="bio-input mono text-xs"
+                    />
+                  </div>
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setBarcodeMissingCode('')}
+                      className="pill-btn flex-none px-4 text-xs"
+                    >
+                      Отмена
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={savingMissingBarcode}
+                      className="pill-btn accent flex-none px-4 text-xs"
+                    >
+                      {savingMissingBarcode ? 'Сохраняем…' : 'Сохранить в базу'}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {barcodeProduct && (
+                <div className="rounded-2xl p-4 border border-[var(--glass-border-hover)] bg-[var(--accent-soft)] space-y-3">
+                  <div className="flex items-center gap-3">
+                    <FoodArt iconKey={barcodeProduct.iconKey || 'dish'} imageUrl={barcodeProduct.imageUrl} size="md" alt={barcodeProduct.name} />
+                    <div className="flex-1 min-w-0">
+                      <div className="font-bold text-sm text-[var(--text-primary)] truncate">{barcodeProduct.name}</div>
+                      {(barcodeProduct.brand || (barcodeProduct.stores && barcodeProduct.stores.length > 0)) && (
+                        <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                          {barcodeProduct.brand && (
+                            <span className="text-[11px] text-[var(--text-muted)]">{barcodeProduct.brand}</span>
+                          )}
+                          {barcodeProduct.stores?.map((st) => (
+                            <span key={st} className="source-tag" style={{ marginLeft: 0 }}>
+                              {st}
+                            </span>
+                          ))}
+                          {barcodeProduct.savedToCatalog && (
+                            <span className="text-[10px] font-semibold text-[var(--accent-ink)]">
+                              · В общей базе
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      <div className="text-xs text-[var(--accent-ink)] font-semibold mt-1 mono">
+                        На 100 г: {barcodeProduct.kcalPer100} ккал · Б {barcodeProduct.proteinPer100} · Ж{' '}
+                        {barcodeProduct.fatPer100} · У {barcodeProduct.carbsPer100}
+                      </div>
+                    </div>
+                  </div>
+                  <LabAdvice advice={barcodeAdvice} />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="number"
+                      min={1}
+                      disabled={savingBarcode || barcodeSaved}
+                      aria-label="Вес порции по штрихкоду, г"
+                      value={barcodeProduct.grams}
+                      onChange={(e) =>
+                        setBarcodeProduct((p) => (p ? { ...p, grams: Math.max(1, Number(e.target.value)) } : p))
+                      }
+                      className="bio-input mono assistant-grams"
+                    />
+                    <span className="text-xs text-[var(--text-secondary)]">г</span>
+                    <select
+                      disabled={savingBarcode || barcodeSaved}
+                      aria-label="Приём пищи для товара по штрихкоду"
+                      value={chosenMeal}
+                      onChange={(e) => changeChosenMeal(e.target.value as MealType)}
+                      className="bio-select w-auto py-2"
+                    >
+                      <option value="breakfast">Завтрак</option>
+                      <option value="lunch">Обед</option>
+                      <option value="dinner">Ужин</option>
+                      <option value="snack">Перекус</option>
+                    </select>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Загрузка */}
+          {loading && (
+            <div className="assistant-analyzing" role="status" aria-live="polite">
+              <div className="assistant-analyzing-orbit" aria-hidden="true">
+                <svg className="assistant-analyzing-trace" viewBox="0 0 42 42" fill="none">
+                  <rect
+                    className="assistant-analyzing-track"
+                    x="1.5"
+                    y="1.5"
+                    width="39"
+                    height="39"
+                    rx="11"
+                  />
+                  <rect
+                    className="assistant-analyzing-runner"
+                    x="1.5"
+                    y="1.5"
+                    width="39"
+                    height="39"
+                    rx="11"
+                    pathLength={100}
+                  />
+                </svg>
+                <KaloriumIcon name="pribory" className="w-[18px] h-[18px]" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="text-[13px] font-bold text-[var(--accent-ink)] leading-snug">
+                  Идёт анализ блюда…
+                </div>
+                <div className="text-[11px] text-[var(--text-secondary)] mt-0.5 leading-snug">
+                  {mode === 'camera'
+                    ? 'Изучаем блюдо на фото, оцениваем порцию и считаем КБЖУ'
+                    : mode === 'barcode'
+                      ? 'Ищем товар по штрихкоду и проверяем состав'
+                      : 'Подбираем точный состав, вес порции и расчёт КБЖУ'}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {!loading && errorMsg && (
+            <div className="rounded-2xl p-3 text-xs border border-[var(--c-danger)]/40 bg-[var(--c-danger)]/10 text-[var(--c-danger)] font-medium">
+              {errorMsg}
+            </div>
+          )}
+
+          {/* Результат распознавания */}
+          {!loading && result && (
+            <section className="assistant-result" aria-label="Результат распознавания">
+              {manualSaved && autoSavedIds.length > 0 && (
+                <button type="button" className="assistant-undo-record" onClick={() => void undoDraftRecord()}>
+                  Отменить запись
+                </button>
+              )}
+              {result.needsClarification && result.clarificationQuestion && (!isPhoto || !draftItems.length || Boolean(result.unresolvedItems?.length)) && (
+                <div className="rounded-xl p-3 border border-amber-500/35 bg-amber-500/10 text-xs text-[var(--text-secondary)] space-y-1">
+                  <div className="font-bold flex items-center gap-1.5 text-[var(--c-fat)]">
+                    <KaloriumIcon name="utochnit" className="interface-icon-warning w-4 h-4" />
+                    {isPhoto ? 'Позиции без расчёта' : 'Нужно небольшое уточнение'}
+                  </div>
+                  <p>{result.clarificationQuestion}</p>
+                  {Boolean(result.unresolvedItems?.length) && (
+                    <ul className="space-y-2 pt-1" aria-label="Продукты, которые нужно уточнить">
+                      {result.unresolvedItems?.map(({ name, location, reason }, index) => (
+                        <li key={index} className="border-t border-amber-500/20 pt-2">
+                          <strong className="text-[var(--text-primary)]">{name}</strong>
+                          {location && <span> · {location}</span>}
+                          <p>{reason === 'identification'
+                            ? 'Уточните вид продукта или способ приготовления.'
+                            : reason === 'portion'
+                              ? 'Укажите вес съедобной порции.'
+                              : 'В каталоге нет точного совпадения. Уточните название или данные с этикетки.'}</p>
+                          {isPhoto && (
+                            <button type="button" className="assistant-photo-clarify" onClick={() => clarifyProduct(name, location)}>
+                              {reason === 'portion' ? 'Указать вес' : 'Уточнить продукт'}
+                            </button>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+
+              <LabAdvice advice={describedFoodAdvice} />
+
+              {((!isPhoto && result.summary && !result.needsClarification) ||
+                (result.isLocalFallback && result.needsClarification && lastQueryText)) && (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  {!isPhoto && result.summary && !result.needsClarification && (
+                    <p className="text-xs text-[var(--text-secondary)]">{result.summary}</p>
+                  )}
+                  {result.isLocalFallback && result.needsClarification && lastQueryText && (
+                      <button
+                        type="button"
+                        disabled={loading}
+                        onClick={() => void runAnalysis({ text: lastQueryText, forceAi: true })}
+                        className="assistant-clarify-trigger shrink-0"
+                      >
+                        <KaloriumIcon name="kalorium" className="w-3.5 h-3.5 shrink-0" />
+                        <span>Уточнить с ассистентом</span>
+                      </button>
+                  )}
+                </div>
+              )}
+
+              {draftItems.length > 0 && (
+                <div className="space-y-2.5">
+                  <div className="assistant-result-heading">
+                    <h4>Распознанные продукты</h4>
+                    <select
+                      aria-label="Приём пищи для распознанных продуктов"
+                      value={chosenMeal}
+                      onChange={(e) => changeChosenMeal(e.target.value as MealType)}
+                      className="bio-select w-auto py-1 px-2.5 text-xs"
+                    >
+                      <option value="breakfast">Завтрак</option>
+                      <option value="lunch">Обед</option>
+                      <option value="dinner">Ужин</option>
+                      <option value="snack">Перекус</option>
+                    </select>
+                  </div>
+
+                  {draftItems.map((item, idx) => (
+                    <div
+                      key={`draft-${idx}`}
+                      className="assistant-draft"
+                    >
+                      <div className="assistant-draft-heading">
+                          <FoodArt iconKey={item.iconKey} imageUrl={item.imageUrl} size="sm" alt={item.name} />
+                          <div className="min-w-0">
+                            <h5 className="font-bold text-sm text-[var(--text-primary)] leading-snug break-words">{item.name}</h5>
+                            {(item.estimateSource || item.photoLocation) && (
+                              <div className="assistant-photo-meta">
+                                {item.estimateSource && <span className="assistant-estimate-tag">{ESTIMATE_LABEL[item.estimateSource]}</span>}
+                                {item.photoLocation && <span>{item.photoLocation}</span>}
+                              </div>
+                            )}
+                            <div className="text-[11px] text-[var(--text-muted)] mt-1 flex flex-wrap items-center gap-1.5">
+                              <span>
+                                На 100 г: <strong className="mono text-[var(--text-secondary)]">{item.kcalPer100} ккал</strong>
+                              </span>
+                              {item.stores && item.stores.length > 0 && (
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-[var(--accent-soft)] text-[var(--accent-ink)] border border-[var(--accent-border)]">
+                                  {item.stores.slice(0, 2).join(' · ')}
+                                </span>
+                              )}
+                            </div>
+                            {item.portionNote && !item.portionNote.startsWith('Стандартная порция') && (
+                              <div className="text-[11px] text-[var(--text-secondary)] mt-0.5 leading-snug break-words">
+                                {item.portionNote}
+                              </div>
+                            )}
+                            <div className="macro-pills assistant-macro-row" aria-label="Белки, жиры и углеводы на 100 г">
+                              <span className="macro-chip p">
+                                Б <strong>{item.proteinPer100}</strong>
+                              </span>
+                              <span className="macro-chip f">
+                                Ж <strong>{item.fatPer100}</strong>
+                              </span>
+                              <span className="macro-chip c">
+                                У <strong>{item.carbsPer100}</strong>
+                              </span>
+                            </div>
+                            {item.nutritionReference && (
+                              <p className="mt-1 text-[11px] leading-snug text-[var(--text-secondary)]">
+                                <a href={item.nutritionReference.url} target="_blank" rel="noreferrer" className="underline">
+                                  {item.nutritionReference.label}
+                                </a>
+                                {item.isNewReference && ' · Добавится в базу при сохранении'}
+                              </p>
+                            )}
+                          </div>
+                          <button type="button" className="del-btn danger" aria-label={`Убрать ${item.name}`}
+                            onClick={() => {
+                              setDraftItems((prev) => prev.filter((_, i) => i !== idx))
+                              setManualSaved(false)
+                            }}>
+                            <KaloriumIcon name="zakryt" className="w-3.5 h-3.5" />
+                          </button>
+                      </div>
+
+                      <div className="assistant-portion">
+                        <label className="assistant-weight">
+                          <span>Вес порции</span>
+                          <input type="number" min={1} inputMode="numeric"
+                            aria-label={`Вес порции, г — ${item.name}`}
+                            value={item.grams} onFocus={(event) => event.currentTarget.select()}
+                            onChange={(event) => updateDraftGrams(idx, Number(event.target.value))}
+                            className="bio-input mono assistant-grams" />
+                          <span>г</span>
+                        </label>
+                        <div className="assistant-portion-totals">
+                          <strong className="mono text-[var(--accent-ink)] shrink-0">
+                            {item.kcal} ккал
+                          </strong>
+                          <div className="macro-pills assistant-macro-row" style={{ marginTop: 0 }}>
+                            <span className="macro-chip p">
+                              Б <strong>{item.protein}</strong> г
+                            </span>
+                            <span className="macro-chip f">
+                              Ж <strong>{item.fat}</strong> г
+                            </span>
+                            <span className="macro-chip c">
+                              У <strong>{item.carbs}</strong> г
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <LabAdvice advice={evaluateFoodAgainstHealth(item, profile)} />
+
+                      {item.alternatives && item.alternatives.length > 1 && (
+                        <details className="assistant-alternatives">
+                          <summary>
+                            <span>Уточнить продукт <span className="assistant-alternative-count">{item.alternatives.length}</span></span>
+                            <KaloriumIcon name="raskryt" className="w-4 h-4 shrink-0" />
+                          </summary>
+                          <p className="assistant-alternatives-note">Выберите замену для этой позиции · КБЖУ на 100 г</p>
+                          <div className="assistant-alternative-list" role="group" aria-label={`Варианты для ${item.name}`}>
+                            {item.alternatives.map((alt) => {
+                              const selected = item.foodId ? item.foodId === alt.foodId : item.name === alt.name
+                              return (
+                                <button
+                                  key={alt.foodId}
+                                  type="button"
+                                  aria-pressed={selected}
+                                  onClick={() => void handleSelectAlternative(idx, alt)}
+                                  className="assistant-alternative"
+                                >
+                                  <span className="assistant-alternative-art" aria-hidden="true">
+                                    <FoodArt iconKey={alt.iconKey} imageUrl={alt.imageUrl} size="sm" alt={alt.name} />
+                                  </span>
+                                  <span className="assistant-alternative-name">
+                                    {alt.label === alt.name || alt.label.endsWith('…') ? alt.name : alt.label}
+                                    <span className="assistant-alternative-meta">
+                                      Б {alt.proteinPer100} · Ж {alt.fatPer100} · У {alt.carbsPer100}
+                                      {alt.stores?.[0] && ` · ${alt.stores[0]}`}
+                                    </span>
+                                  </span>
+                                  <span className="assistant-alternative-kcal mono">{alt.kcalPer100} ккал</span>
+                                  {selected && <KaloriumIcon name="podtverzhdeno" className="w-4 h-4 shrink-0" />}
+                                </button>
+                              )
+                            })}
+                          </div>
+                        </details>
+                      )}
+                      {isPhoto && (
+                        <button
+                          type="button"
+                          className="assistant-photo-clarify"
+                          onClick={() => clarifyProduct(item.name, item.photoLocation)}
+                        >
+                          Уточнить название или приготовление
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Уточнение */}
+              <div className="pt-3 border-t border-[var(--glass-border)] space-y-2">
+                {isPhoto && draftItems.length > 0 && (
+                  <p className="text-[11px] text-[var(--text-secondary)]">
+                    КБЖУ и вес по фото приблизительны. Если нужно, поправьте вес или уточните продукт в его карточке.
+                  </p>
+                )}
+                <div className="text-[11px] font-medium text-[var(--text-muted)]">
+                  {aiStatus.configured
+                    ? 'Уточнить словами или голосом (вес, соус, способ приготовления):'
+                    : 'Уточнить название, вес или добавить ещё блюдо словами / голосом:'}
+                </div>
+                <div className="flex gap-2">
+                  {speechSupported && (
+                    <button
+                      type="button"
+                      onClick={() => startVoiceDictation('clarify')}
+                      className={`icon-btn ${listening ? 'bg-[var(--c-danger)] text-white border-transparent' : ''}`}
+                      title="Уточнить голосом"
+                    >
+                      <KaloriumIcon name="nadiktovat" className="w-[18px] h-[18px]" />
+                    </button>
+                  )}
+                  <input
+                    ref={clarifyField}
+                    type="text"
+                    name="kalorium-clarify-input"
+                    autoComplete="off"
+                    value={clarifyInput}
+                    onChange={(e) => setClarifyInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') void handleClarifySubmit()
+                    }}
+                    placeholder={result.isLocalFallback ? 'Например, курица гриль 250 г' : 'Уточните состав или вес порции'}
+                    className="bio-input min-w-0 flex-1 py-2 text-xs"
+                  />
+                  <button
+                    type="button"
+                    disabled={loading || !clarifyInput.trim()}
+                    onClick={() => void handleClarifySubmit()}
+                    className="pill-btn shrink-0 px-4"
+                  >
+                    Уточнить
+                  </button>
+                </div>
+              </div>
+
+            </section>
+          )}
+        </div>
+        {showDiaryAction && (
+          <div className="assistant-diary-actions" aria-busy={saving}>
+            {saveError && <p className="assistant-save-error" role="alert">{saveError}</p>}
+            <div className="assistant-diary-actions-row">
+              {recorded && (
+                <span role="status" className="assistant-saved">
+                  <KaloriumIcon name="podtverzhdeno" className="w-4 h-4 shrink-0" />
+                  Записано в «{MEAL_LABELS[chosenMeal]}»
+                </span>
+              )}
+              <button
+                type="button"
+                className="pill-btn accent assistant-record"
+                disabled={saving}
+                onClick={() => {
+                  if (recorded) onClose()
+                  else if (isBarcode) void saveBarcodeToDiary()
+                  else void handleSaveManualOrUpdated()
+                }}
+              >
+                {diaryAction}
+              </button>
+            </div>
+            {!isBarcode && !recorded && Boolean(result?.unresolvedItems?.length) && (
+              <p className="assistant-diary-note">Будут записаны позиции с рассчитанными КБЖУ.</p>
+            )}
+          </div>
+        )}
+      </dialog>
+  )
+}

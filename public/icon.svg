@@ -1,0 +1,121 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+
+  <defs>
+    <!-- Soft 3D ring gradients -->
+    <linearGradient id="ringBlue" x1="15%" y1="15%" x2="85%" y2="85%">
+      <stop offset="0%" stop-color="#B9DCEB"/>
+      <stop offset="55%" stop-color="#96C2D6"/>
+      <stop offset="100%" stop-color="#76A4BA"/>
+    </linearGradient>
+    <linearGradient id="ringYellow" x1="15%" y1="15%" x2="85%" y2="85%">
+      <stop offset="0%" stop-color="#F6DC88"/>
+      <stop offset="55%" stop-color="#E5C05E"/>
+      <stop offset="100%" stop-color="#C9A140"/>
+    </linearGradient>
+    <linearGradient id="ringPurple" x1="15%" y1="15%" x2="85%" y2="85%">
+      <stop offset="0%" stop-color="#C7B6E8"/>
+      <stop offset="55%" stop-color="#A591CC"/>
+      <stop offset="100%" stop-color="#8470AD"/>
+    </linearGradient>
+
+    <!-- Sage green 3D gradients -->
+    <linearGradient id="sageCover" x1="15%" y1="10%" x2="85%" y2="90%">
+      <stop offset="0%" stop-color="#9BBFA9"/>
+      <stop offset="50%" stop-color="#7EA68E"/>
+      <stop offset="100%" stop-color="#618871"/>
+    </linearGradient>
+    <linearGradient id="sageDark" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#6E947D"/>
+      <stop offset="100%" stop-color="#4F735D"/>
+    </linearGradient>
+
+    <!-- Slate blue cover gradient for Variant 2 -->
+    <linearGradient id="slateCover" x1="15%" y1="10%" x2="85%" y2="90%">
+      <stop offset="0%" stop-color="#86AAC2"/>
+      <stop offset="50%" stop-color="#698EA8"/>
+      <stop offset="100%" stop-color="#4E718A"/>
+    </linearGradient>
+
+    <!-- Off-white / cream paper & bookmark gradients -->
+    <linearGradient id="creamPaper" x1="10%" y1="10%" x2="90%" y2="90%">
+      <stop offset="0%" stop-color="#F7F9F8"/>
+      <stop offset="60%" stop-color="#E5ECE9"/>
+      <stop offset="100%" stop-color="#CBD6D2"/>
+    </linearGradient>
+    <linearGradient id="bookmarkCream" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#F5EFE2"/>
+      <stop offset="100%" stop-color="#DCD2BE"/>
+    </linearGradient>
+
+    <!-- Metal ring / ferrule gradient -->
+    <linearGradient id="silverMetal" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#EFF3F2"/>
+      <stop offset="50%" stop-color="#CFD8D5"/>
+      <stop offset="100%" stop-color="#9DA9A5"/>
+    </linearGradient>
+
+    <!-- Coral apple/heart gradient -->
+    <linearGradient id="coralHeart" x1="20%" y1="15%" x2="85%" y2="85%">
+      <stop offset="0%" stop-color="#E89382"/>
+      <stop offset="55%" stop-color="#D47463"/>
+      <stop offset="100%" stop-color="#B35646"/>
+    </linearGradient>
+
+    <!-- Wood tip gradient -->
+    <linearGradient id="woodTip" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#EED4BD"/>
+      <stop offset="100%" stop-color="#CCA88B"/>
+    </linearGradient>
+
+    <!-- Soft drop shadow for 3D depth -->
+    <filter id="soft3d" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="8" stdDeviation="8" flood-color="#1A2620" flood-opacity="0.22"/>
+      <feDropShadow dx="-2" dy="-2" stdDeviation="3" flood-color="#FFFFFF" flood-opacity="0.25"/>
+    </filter>
+    <filter id="elemShadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="5" stdDeviation="5" flood-color="#1A2620" flood-opacity="0.24"/>
+    </filter>
+  </defs>
+
+
+  <g filter="url(#soft3d)" fill="none" stroke-width="36" stroke-linecap="round">
+    <!-- Top-left Protein (Blue): 162 deg to 262 deg -->
+    <path d="M 71.5 316.0 A 194 194 0 0 1 229.0 63.9" stroke="url(#ringBlue)"/>
+    <!-- Top-right Fat/Calories (Yellow): 278 deg to 18 deg -->
+    <path d="M 283.0 63.9 A 194 194 0 0 1 440.5 316.0" stroke="url(#ringYellow)"/>
+    <!-- Bottom Carbs (Lavender): 35 deg to 145 deg -->
+    <path d="M 414.9 367.3 A 194 194 0 0 1 97.1 367.3" stroke="url(#ringPurple)"/>
+  </g>
+
+  <g filter="url(#elemShadow)">
+    <!-- Notebook back edge -->
+    <rect x="166" y="156" width="174" height="208" rx="28" fill="url(#sageDark)"/>
+    <!-- Notebook main cover -->
+    <rect x="162" y="150" width="174" height="208" rx="28" fill="url(#sageCover)"/>
+    <!-- Spiral binding holes & rings on left -->
+    <g>
+      <circle cx="186" cy="186" r="8" fill="#3D5948"/>
+      <rect x="146" y="180" width="44" height="12" rx="6" fill="url(#silverMetal)"/>
+      <circle cx="186" cy="220" r="8" fill="#3D5948"/>
+      <rect x="146" y="214" width="44" height="12" rx="6" fill="url(#silverMetal)"/>
+      <circle cx="186" cy="254" r="8" fill="#3D5948"/>
+      <rect x="146" y="248" width="44" height="12" rx="6" fill="url(#silverMetal)"/>
+      <circle cx="186" cy="288" r="8" fill="#3D5948"/>
+      <rect x="146" y="282" width="44" height="12" rx="6" fill="url(#silverMetal)"/>
+      <circle cx="186" cy="322" r="8" fill="#3D5948"/>
+      <rect x="146" y="316" width="44" height="12" rx="6" fill="url(#silverMetal)"/>
+    </g>
+    <!-- Cream ribbon bookmark -->
+    <path d="M 218 144 H 282 A 6 6 0 0 1 288 150 V 242 C 288 247 282 250 278 247 L 253 228 L 228 247 C 224 250 218 247 218 242 V 150 A 6 6 0 0 1 218 144 Z" fill="url(#bookmarkCream)"/>
+    <!-- Pencil holder loop -->
+    <rect x="332" y="236" width="40" height="36" rx="10" fill="url(#sageDark)"/>
+    <!-- Vertical Pencil on right -->
+    <g transform="translate(342, 180)">
+      <rect x="0" y="0" width="24" height="22" rx="8" fill="url(#sageCover)"/>
+      <rect x="-1" y="17" width="26" height="9" rx="4" fill="url(#silverMetal)"/>
+      <rect x="0" y="25" width="24" height="102" rx="3" fill="url(#sageCover)"/>
+      <polygon points="0,127 24,127 12,154" fill="url(#woodTip)"/>
+      <polygon points="7,143 17,143 12,154" fill="#527360"/>
+    </g>
+  </g>
+</svg>
