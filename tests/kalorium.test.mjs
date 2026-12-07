@@ -108,7 +108,7 @@ test('Готовность базы, безопасное создание пе�
   assert.equal((await request('GET', '/api/state', undefined, { cookie: userCookie })).result.profile.name, 'Алиса')
 })
 
-test('Омлет по количеству яиц ищется в полной базе и рассчитывается без модели', async () => {
+test('Омлет и яичница по количеству яиц, чай с сахаром и без сахара считаются точно в полной базе', async () => {
   for (const [text, grams, kcal] of [
     ['омлет из четырёх яиц', 320, 493],
     ['омлет из 4 яиц', 320, 493],
@@ -120,6 +120,37 @@ test('Омлет по количеству яиц ищется в полной �
     assert.equal(result.allSegmentsMatched, true, text)
     assert.deepEqual(result.items.map((item) => [item.foodId, item.grams, item.kcal]), [['dish-omlet', grams, kcal]], text)
   }
+
+  for (const text of ['яичница из четырёх яиц', 'яичница 4 яйца']) {
+    const { status, result } = await request('POST', '/api/foods/match-text', { text }, { cookie: userCookie })
+    assert.equal(status, 200)
+    assert.equal(result.allSegmentsMatched, true, text)
+    assert.equal(result.items[0].foodId, 'dish-fried-eggs')
+    assert.equal(result.items[0].grams, 250)
+    assert.equal(result.items[0].kcal, 490)
+    assert.match(result.items[0].portionNote, /Порция из 4 яиц/)
+    assert.equal(Boolean(result.items[0].portionNeedsReview), false)
+  }
+
+  const teaWithSugar = await request('POST', '/api/foods/match-text', { text: 'чай с сахаром' }, { cookie: userCookie })
+  assert.equal(teaWithSugar.status, 200)
+  assert.equal(teaWithSugar.result.allSegmentsMatched, true)
+  assert.equal(teaWithSugar.result.items.length, 2)
+  assert.equal(teaWithSugar.result.items[0].foodId, 'drink-tea')
+  assert.equal(teaWithSugar.result.items[1].foodId, 'des-sugar')
+  assert.equal(teaWithSugar.result.items[1].grams, 10)
+  assert.match(teaWithSugar.result.items[1].portionNote, /2 ч\. ложки/)
+
+  const tea300WithOneSpoon = await request('POST', '/api/foods/match-text', { text: 'чай 300 мл с 1 ч. ложкой сахара' }, { cookie: userCookie })
+  assert.equal(tea300WithOneSpoon.status, 200)
+  assert.equal(tea300WithOneSpoon.result.items[0].grams, 300)
+  assert.equal(tea300WithOneSpoon.result.items[1].foodId, 'des-sugar')
+  assert.equal(tea300WithOneSpoon.result.items[1].grams, 5)
+
+  const teaWithoutSugar = await request('POST', '/api/foods/match-text', { text: 'чай без сахара' }, { cookie: userCookie })
+  assert.equal(teaWithoutSugar.status, 200)
+  assert.equal(teaWithoutSugar.result.items.length, 1)
+  assert.match(teaWithoutSugar.result.items[0].name, /чай.*без сахара/i)
 })
 
 test('Подтверждённое справочное блюдо попадает в базу при сохранении дневника и находится повторно', async () => {

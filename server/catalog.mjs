@@ -473,7 +473,7 @@ export async function contributeFoodToCatalog(input) {
  */
 function selectCandidatesForSegments(baseEntries, text, seenIds, perSegmentLimit = 75) {
   const rawSegments = String(text || '')
-    .split(/(?<!\d)[,.](?!\d)|[;\n]+|\s+и\s+|\s+с\s+(?=\d)/i)
+    .split(/(?<!\d)[,.](?!\d)|[;\n]+|\s+и\s+|\s+(?:с|со)\s+/i)
     .map((s) => s.trim())
     .filter(Boolean)
 

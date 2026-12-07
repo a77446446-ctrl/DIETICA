@@ -814,82 +814,114 @@ export const DiaryView: React.FC<DiaryViewProps> = ({
       </aside>
 
       {/* Модалка редактирования граммовки и приёма */}
-      {editingEntry && (
-        <div className="modal-backdrop" onClick={() => setEditingEntry(null)}>
-          <div className="modal-sheet max-w-md p-4 sm:p-6 space-y-4" onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center gap-3">
-              <FoodArt
-                iconKey={editingEntry.iconKey}
-                imageUrl={editingEntry.imageDataUrl}
-                size="md"
-                alt={editingEntry.name}
-              />
-              <div className="min-w-0">
-                <h4 className="font-bold text-[var(--text-primary)] truncate">{editingEntry.name}</h4>
-                <p className="text-xs text-[var(--text-muted)] mono">
-                  На 100 г: {editingEntry.kcalPer100} ккал · Б {editingEntry.proteinPer100} · Ж{' '}
-                  {editingEntry.fatPer100} · У {editingEntry.carbsPer100}
-                </p>
+      {editingEntry && (() => {
+        const previewGrams = Math.max(1, Math.round(Number(editGrams || editingEntry.grams || 1)))
+        const previewFactor = previewGrams / 100
+        const previewKcal = Math.round(editingEntry.kcalPer100 * previewFactor)
+        const previewProtein = Math.round(editingEntry.proteinPer100 * previewFactor * 10) / 10
+        const previewFat = Math.round(editingEntry.fatPer100 * previewFactor * 10) / 10
+        const previewCarbs = Math.round(editingEntry.carbsPer100 * previewFactor * 10) / 10
+        return (
+          <div className="modal-backdrop" onClick={() => setEditingEntry(null)}>
+            <div className="modal-sheet max-w-md p-4 sm:p-6 space-y-4" onClick={(e) => e.stopPropagation()}>
+              <div className="flex items-start gap-3">
+                <FoodArt
+                  iconKey={editingEntry.iconKey}
+                  imageUrl={editingEntry.imageDataUrl}
+                  size="sm"
+                  alt={editingEntry.name}
+                />
+                <div className="min-w-0 flex-1">
+                  <h4 className="font-bold text-sm text-[var(--text-primary)] leading-snug break-words">
+                    {editingEntry.name}
+                  </h4>
+                  <div className="text-[11px] text-[var(--text-muted)] mt-1">
+                    На 100 г: <strong className="mono text-[var(--text-secondary)]">{editingEntry.kcalPer100} ккал</strong>
+                  </div>
+                  <div className="macro-pills assistant-macro-row" aria-label="Белки, жиры и углеводы на 100 г">
+                    <span className="macro-chip p">
+                      Б <strong>{editingEntry.proteinPer100}</strong>
+                    </span>
+                    <span className="macro-chip f">
+                      Ж <strong>{editingEntry.fatPer100}</strong>
+                    </span>
+                    <span className="macro-chip c">
+                      У <strong>{editingEntry.carbsPer100}</strong>
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <label className="block text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                  Вес порции (г)
+                  <input
+                    type="number"
+                    min={1}
+                    inputMode="numeric"
+                    value={editGrams}
+                    onFocus={(e) => e.currentTarget.select()}
+                    onChange={(e) => setEditGrams(e.target.value)}
+                    className="bio-input mono mt-1.5"
+                  />
+                </label>
+                <label className="block text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                  Приём пищи
+                  <select
+                    value={editMeal}
+                    onChange={(e) => setEditMeal(e.target.value as MealType)}
+                    className="bio-select mt-1.5"
+                  >
+                    <option value="breakfast">Завтрак</option>
+                    <option value="lunch">Обед</option>
+                    <option value="dinner">Ужин</option>
+                    <option value="snack">Перекус</option>
+                  </select>
+                </label>
+              </div>
+
+              <div className="rounded-xl px-3.5 py-2.5 bg-[var(--accent-soft)] border border-[var(--accent-border)] space-y-1.5">
+                <div className="text-[11px] font-semibold text-[var(--text-secondary)]">Итого за порцию</div>
+                <div className="assistant-portion-totals">
+                  <strong className="mono text-sm text-[var(--accent-ink)] shrink-0">
+                    {previewKcal} ккал
+                  </strong>
+                  <div className="macro-pills assistant-macro-row" style={{ marginTop: 0 }}>
+                    <span className="macro-chip p">
+                      Б <strong>{previewProtein}</strong> г
+                    </span>
+                    <span className="macro-chip f">
+                      Ж <strong>{previewFat}</strong> г
+                    </span>
+                    <span className="macro-chip c">
+                      У <strong>{previewCarbs}</strong> г
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <LabAdvice advice={evaluateFoodAgainstHealth({
+                ...editingEntry,
+                grams: Math.max(0, Number(editGrams) || 0),
+              }, profile)} />
+
+              <div className="flex justify-end gap-2">
+                <button type="button" onClick={() => setEditingEntry(null)} className="pill-btn flex-none px-4">
+                  Отмена
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleSaveEntryEdit()}
+                  className="pill-btn accent flex-none px-5"
+                >
+                  <KaloriumIcon name="sohranit" className="w-4 h-4" variant="on-accent" />
+                  Сохранить
+                </button>
               </div>
             </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <label className="block text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
-                Вес порции (г)
-                <input
-                  type="number"
-                  min={1}
-                  value={editGrams}
-                  onChange={(e) => setEditGrams(e.target.value)}
-                  className="bio-input mono mt-1.5"
-                />
-              </label>
-              <label className="block text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
-                Приём пищи
-                <select
-                  value={editMeal}
-                  onChange={(e) => setEditMeal(e.target.value as MealType)}
-                  className="bio-select mt-1.5"
-                >
-                  <option value="breakfast">Завтрак</option>
-                  <option value="lunch">Обед</option>
-                  <option value="dinner">Ужин</option>
-                  <option value="snack">Перекус</option>
-                </select>
-              </label>
-            </div>
-
-            <div className="rounded-xl p-3 text-xs flex justify-between items-center mono bg-[var(--accent-soft)] border border-[var(--glass-border)]">
-              <span className="text-[var(--text-secondary)] font-sans">Итого за порцию:</span>
-              <strong className="text-[var(--accent-ink)]">
-                {Math.round((editingEntry.kcalPer100 * Number(editGrams || 0)) / 100)} ккал · Б{' '}
-                {Math.round(((editingEntry.proteinPer100 * Number(editGrams || 0)) / 100) * 10) / 10} · Ж{' '}
-                {Math.round(((editingEntry.fatPer100 * Number(editGrams || 0)) / 100) * 10) / 10} · У{' '}
-                {Math.round(((editingEntry.carbsPer100 * Number(editGrams || 0)) / 100) * 10) / 10}
-              </strong>
-            </div>
-
-            <LabAdvice advice={evaluateFoodAgainstHealth({
-              ...editingEntry,
-              grams: Math.max(0, Number(editGrams) || 0),
-            }, profile)} />
-
-            <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setEditingEntry(null)} className="pill-btn flex-none px-4">
-                Отмена
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleSaveEntryEdit()}
-                className="pill-btn accent flex-none px-5"
-              >
-                <KaloriumIcon name="sohranit" className="w-4 h-4" variant="on-accent" />
-                Сохранить
-              </button>
-            </div>
           </div>
-        </div>
-      )}
+        )
+      })()}
     </div>
   )
 }

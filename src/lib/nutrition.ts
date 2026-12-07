@@ -458,26 +458,44 @@ const NUMBER_WORDS: Record<string, number> = {
   один: 1,
   одна: 1,
   одну: 1,
+  одной: 1,
   пол: 0.5,
   половина: 0.5,
   полтора: 1.5,
   два: 2,
   две: 2,
+  двумя: 2,
   три: 3,
+  тремя: 3,
   четыре: 4,
+  четырьмя: 4,
   пять: 5,
+  пятью: 5,
 }
 
 const EGG_COUNTS_IN_DISH: Record<string, number> = {
+  один: 1,
+  одна: 1,
+  одно: 1,
   одного: 1,
+  два: 2,
+  две: 2,
   двух: 2,
+  три: 3,
   трех: 3,
+  четыре: 4,
   четырех: 4,
+  пять: 5,
   пяти: 5,
+  шесть: 6,
   шести: 6,
+  семь: 7,
   семи: 7,
+  восемь: 8,
   восьми: 8,
+  девять: 9,
   девяти: 9,
+  десять: 10,
   десяти: 10,
 }
 
@@ -530,6 +548,16 @@ function mentionsAddedOil(text: string) {
   return /(?:^|\s)(?:(?:с|со|в|на)\s+(?:[а-я]+\s+){0,2}масл(?:ом|е)|(?:с|со)\s+добавлением\s+(?:[а-я]+\s+)?масла)(?=\s|$)/.test(normalizeRu(text))
 }
 
+function mentionsWithoutSugar(text: string) {
+  return /(?:^|\s)без\s+(?:добавления\s+)?сахар(?:а|ом|у)?(?=\s|$)/.test(normalizeRu(text))
+}
+
+function mentionsWithSugar(text: string) {
+  const norm = normalizeRu(text)
+  if (mentionsWithoutSugar(norm)) return false
+  return /(?:^|\s)(?:(?:с|со)\s+(?:(?:\d+|одной|двумя|тремя|четырьмя|пятью)\s+)?(?:ч\s*\.?\s*|чайн\S*\s+)?(?:ложк\S*\s+)?сахар(?:ом|а|у)?|сладк(?:ий|ая|ое|ого))(?=\s|$)/.test(norm)
+}
+
 export function preservesFoodTraits(text: string, names: string[]) {
   const requested = analyzeWordsProfile(cleanSegmentWords(text))
   const matched = analyzeWordsProfile(names.flatMap(cleanSegmentWords))
@@ -538,6 +566,8 @@ export function preservesFoodTraits(text: string, names: string[]) {
     && requested.proteinStems.every((protein) => matched.proteinStems.includes(protein))
     && requested.coreStems.filter((part) => specificParts.test(part)).every((part) => matched.coreStems.includes(part))
     && !(mentionsAddedOil(text) && names.some((name) => /без масла/i.test(name)))
+    && !(mentionsWithSugar(text) && names.some((name) => /без\s+сахар/i.test(name)))
+    && !(mentionsWithoutSugar(text) && names.some((name) => /\bс\s+сахар/i.test(name)))
 }
 
 export function matchesPhotoFoodName(recognized: string, catalogName: string) {
@@ -564,13 +594,19 @@ function detectMethodLabelFromName(name: string): string | null {
 
 const COUNTED_EGGS = /^(?<quantity>\d+|одно|один|одна|два|две|три|четыре|пять)\s+(?<dish>(?:[а-я]+\s+){0,3}(?:яйцо|яйца|яиц)(?=\s|$))/
 const EGGS_IN_DISH = /(?:^|\s)из\s+(?<quantity>\d+|одного|двух|трех|четырех|пяти|шести|семи|восьми|девяти|десяти)\s+(?:курин(?:ого|ых)\s+)?(?:яйца|яиц)(?=\s|$)/
+const EGG_PORTION_RE = /(?:^|\s)(?:из\s+)?(?<quantity>\d+|одного|одно|один|одна|двух|два|две|трех|три|четырех|четыре|пяти|пять|шести|шесть|семи|семь|восьми|восемь|девяти|девять|десяти|десять)\s+(?:курин(?:ого|ых)\s+)?(?:яйц[оа]?|яиц)(?=\s|$)/
 
 function stripGramsForMatch(segment: string): string {
   return normalizeRu(segment)
     .replace(COUNTED_EGGS, '$<dish>')
     .replace(EGGS_IN_DISH, ' ')
+    .replace(/(?<=(?:яичниц\S*|омлет\S*|глазунь\S*|шакшук\S*|менемен\S*)\s+)(?:\d+|одно|один|одна|два|две|три|четыре|пять|шесть|семь|восемь|девять|десять)\s+(?:яйц[оа]?|яиц)(?=\s|$)/g, ' ')
     .replace(
-      /(?:^|\s)\d+(?:\.\d+)?\s*(?:г|гр|грамм(?:а|ов)?|мл|кг|килограмм(?:а|ов)?|шт|штук(?:и)?|кусок|куск(?:а|ов)|ломт(?:ик|ика)|тарелк(?:а|и)|порц(?:ия|ии)|стакан(?:а)?|чаш(?:ка|ки)|лож(?:ка|ки)|пач(?:ка|ки)|банк(?:а|и))(?=\s|$)/g,
+      /(?:^|\s)\d+(?:\.\d+)?\s*(?:г|гр|грамм(?:а|ов)?|мл|кг|килограмм(?:а|ов)?|шт|штук(?:и)?|кусок|куск(?:а|ов)|ломт(?:ик|ика)|тарелк(?:а|и)|порц(?:ия|ии)|стакан(?:а)?|чаш(?:ка|ки)|(?:(?:ч|чайн\S*|ст|столов\S*)\s+)?лож(?:ка|ки|кой|ками|ек|ке|ку)|ч\s*л|ст\s*л|пач(?:ка|ки)|банк(?:а|и))(?=\s|$)/g,
+      ' ',
+    )
+    .replace(
+      /(?:^|\s)(?:одной|двумя|тремя|четырьмя|пятью|один|одна|одну|два|две|три|четыре|пять|пол|полтора)\s+(?:(?:ч|чайн\S*|ст|столов\S*)\s+)?лож(?:ка|ки|кой|ками|ек|ке|ку)(?=\s|$)/g,
       ' ',
     )
     .replace(/(?<![.,])\b(\d{2,4})\b(?!\.\d)(?!\s*%)/g, (m) => {
@@ -1077,20 +1113,25 @@ function parseGramsFromSegment(segment: string, food: FoodItem): { grams: number
     }
   }
 
-  const recipeEggCount = norm.match(EGGS_IN_DISH)?.groups?.quantity
+  const recipeEggCount = norm.match(EGG_PORTION_RE)?.groups?.quantity
   if (recipeEggCount) {
     const quantity = EGG_COUNTS_IN_DISH[recipeEggCount] ?? Number(recipeEggCount)
     if (Number.isSafeInteger(quantity) && quantity > 0) {
       const portions = food.portions.flatMap((portion) => {
-        const size = normalizeRu(portion.label).match(EGGS_IN_DISH)?.groups?.quantity
+        const size = normalizeRu(portion.label).match(EGG_PORTION_RE)?.groups?.quantity
         const eggs = size ? EGG_COUNTS_IN_DISH[size] ?? Number(size) : 0
         return eggs > 0 && portion.grams > 0 ? [{ eggs, grams: portion.grams }] : []
       })
       const base = portions.find((portion) => portion.eggs === quantity) || portions[0]
       const grams = base ? Math.round((base.grams / base.eggs) * quantity) : 0
-      if (grams > 0 && grams <= 5000) return { grams, note: `Порция по каталогу · яиц: ${quantity}` }
+      if (grams > 0 && grams <= 5000) {
+        const perEgg = Math.round(grams / quantity)
+        return { grams, note: `Порция из ${quantity} яиц (≈ ${perEgg} г / яйцо)` }
+      }
     }
-    return { grams: food.defaultGrams || 100, note: 'Для указанного количества яиц уточните вес готового блюда.', needsReview: true }
+    if (EGGS_IN_DISH.test(norm)) {
+      return { grams: food.defaultGrams || 100, note: 'Для указанного количества яиц уточните вес готового блюда.', needsReview: true }
+    }
   }
 
   const normWithoutPercent = norm.replace(/\b\d+(?:[.,]\d+)?\s*%/g, ' ')
@@ -1104,17 +1145,22 @@ function parseGramsFromSegment(segment: string, food: FoodItem): { grams: number
 
   const eggQuantity = norm.match(COUNTED_EGGS)?.groups?.quantity
   const unitMatch = norm.match(
-    /(\d+(?:[.,]\d+)?|один|одна|одну|два|две|три|четыре|пять|пол|половина|полтора)\s*(шт|штук|штуки|яйц|банан|яблок|куск|ломт|тарелк|стакан|круж|лож|порц|пач|банк)/,
+    /(\d+(?:[.,]\d+)?|один|одна|одну|одной|два|две|двумя|три|тремя|четыре|четырьмя|пять|пятью|пол|половина|полтора)\s*(?:(чайн\S*|ч\.?|столов\S*|ст\.?)\s+)?(шт|штук|штуки|яйц|банан|яблок|куск|ломт|тарелк|стакан|круж|лож|порц|пач|банк)/,
   )
   if (eggQuantity || unitMatch) {
     const rawQty = eggQuantity || unitMatch?.[1] || ''
     const qty = rawQty === 'одно' ? 1 : NUMBER_WORDS[rawQty] ?? Number(rawQty.replace(',', '.'))
     if (Number.isFinite(qty) && qty > 0) {
       const unitBase = food.portions[0]?.grams || food.defaultGrams || 100
-      const unit = unitMatch?.[2] ?? ''
+      const spoonType = unitMatch?.[2] ?? ''
+      const unit = unitMatch?.[3] ?? ''
       let perUnit = unitBase
-      if (unit.startsWith('лож')) perUnit = 20
-      else if (unit.startsWith('стакан') || unit.startsWith('круж')) perUnit = 250
+      if (unit.startsWith('лож')) {
+        const spoonPortion = food.portions.find((p) => /лож/i.test(p.label))
+        if (/^ч/i.test(spoonType)) perUnit = 5
+        else if (/^ст/i.test(spoonType)) perUnit = spoonPortion?.grams || 15
+        else perUnit = spoonPortion?.grams || 20
+      } else if (unit.startsWith('стакан') || unit.startsWith('круж')) perUnit = 250
       else if (unit.startsWith('тарелк')) perUnit = 320
       else if (unit.startsWith('куск') || unit.startsWith('ломт')) perUnit = Math.min(unitBase, 40)
       return {
@@ -1124,7 +1170,11 @@ function parseGramsFromSegment(segment: string, food: FoodItem): { grams: number
     }
   }
 
-  return { grams: food.defaultGrams || 100, note: 'Стандартная порция' }
+  const defaultGrams = food.defaultGrams || 100
+  if (food.id === 'des-sugar' && defaultGrams === 10) {
+    return { grams: defaultGrams, note: '2 ч. ложки (по 5 г)' }
+  }
+  return { grams: defaultGrams, note: 'Стандартная порция' }
 }
 
 export function analyzeTextLocally(
@@ -1139,6 +1189,7 @@ export function analyzeTextLocally(
     .replace(/^\s*(?:(?:пожалуйста|я|закинуть|закинь|добавить|добавь|записать|запиши|положи|перенеси|съел|съела|поел|поела|выпил|выпила)[\s,.:]+)+/i, '')
     .replace(/,\s*(?=(?:без\s+(?:добавления\s+)?масла|с\s+(?:добавлением\s+)?масл(?:а|ом)|на\s+масле)(?![а-яё]))/gi, ' ')
     .replace(/без\s+добавления\s+масла(?![а-яё])/gi, 'без масла')
+    .replace(/(?<![а-яёa-z])(ч|ст|г|гр|кг|мл|шт|л)\.(?=\s|$)/gi, '$1')
     .trim()
 
   const chunks = cleaned
@@ -1149,9 +1200,19 @@ export function analyzeTextLocally(
   const items: AnalyzedFoodDraft[] = []
   const unresolvedItems: NonNullable<AnalyzeFoodResponse['unresolvedItems']> = []
 
-  const findBestForChunk = (chunk: string, storeHint?: string | null, withOil = mentionsAddedOil(chunk)) => {
+  const findBestForChunk = (
+    chunk: string,
+    storeHint?: string | null,
+    withOil = mentionsAddedOil(chunk),
+    allowWithoutSugar = false,
+  ) => {
     const query = prepareSegment(chunk)
-    const compatible = (food: FoodItem) => !(withOil && /без масла/i.test(food.name))
+    const withSugar = !allowWithoutSugar && mentionsWithSugar(chunk)
+    const withoutSugar = mentionsWithoutSugar(chunk)
+    const compatible = (food: FoodItem) =>
+      !(withOil && /без масла/i.test(food.name)) &&
+      !(withSugar && /без\s+сахар/i.test(food.name)) &&
+      !(withoutSugar && /\bс\s+сахар/i.test(food.name))
     const pool = storeHint ? allFoods.filter((f) => f.stores?.includes(storeHint)) : allFoods
     const effectivePool = pool.length > 0 ? pool : allFoods
     const effectiveStore = pool.length > 0 ? storeHint : null
@@ -1235,18 +1296,49 @@ export function analyzeTextLocally(
     const { bestFood, bestScore, bestCoverage, usedStore } = findBestForChunk(chunk, chunkStore)
     const hasWithPreposition = /\s+(?:с|со)\s+/i.test(chunk)
 
-    if (bestFood && bestScore >= 165 && bestCoverage >= 0.9) {
-      pushMatchedChunk(chunk, bestFood, bestScore, usedStore)
-    } else if (hasWithPreposition) {
-      const subChunks = chunk
+    const trySplitWithPreposition = () => {
+      let subChunks = chunk
         .split(/\s+(?:с|со)\s+/i)
         .map((s) => s.trim())
         .filter((s) => s.length >= 2)
+      // Если объём напитка (например «чай с сахаром 250 мл») оказался в конце после «с сахаром», переносим его к напитку
+      if (subChunks.length === 2 && !/\d/.test(subChunks[0]) && /сахар/i.test(subChunks[1])) {
+        const volMatch = subChunks[1].match(/\b(\d+(?:[.,]\d+)?\s*мл)\b/i)
+        if (volMatch) {
+          subChunks = [`${subChunks[0]} ${volMatch[1]}`, subChunks[1].replace(volMatch[0], '').trim()].filter(Boolean)
+        }
+      }
       const withOil = mentionsAddedOil(chunk)
-      const subHits = subChunks.map((sub) => ({ sub, ...findBestForChunk(sub, chunkStore, withOil) }))
+      const hasSeparateSugar = subChunks.some((sub, idx) => idx > 0 && /сахар/i.test(sub))
+      const subHits = subChunks.map((sub, idx) => ({
+        sub,
+        ...findBestForChunk(sub, chunkStore, withOil, hasSeparateSugar && idx === 0),
+      }))
       const strongSubs = subHits.filter((h) => h.bestFood && h.bestScore >= 135 && h.bestCoverage >= 0.85)
-
       if (strongSubs.length === subChunks.length && strongSubs.length >= 2) {
+        return strongSubs
+      }
+      return null
+    }
+
+    const chunkCores = new Set(analyzeWordsProfile(cleanSegmentWords(chunk)).coreStems)
+    const bestBaseCores = bestFood
+      ? analyzeWordsProfile(cleanSegmentWords(bestFood.name.replace(/\s*\([^)]*\)/g, ' '))).coreStems
+      : []
+    const hasExtraIngredient = bestBaseCores.some((cs) => !chunkCores.has(cs))
+
+    if (bestFood && bestScore >= 165 && bestCoverage >= 0.9) {
+      const splitSubs = hasWithPreposition && hasExtraIngredient ? trySplitWithPreposition() : null
+      if (splitSubs) {
+        for (const h of splitSubs) {
+          if (h.bestFood) pushMatchedChunk(h.sub, h.bestFood, h.bestScore, h.usedStore)
+        }
+      } else {
+        pushMatchedChunk(chunk, bestFood, bestScore, usedStore)
+      }
+    } else if (hasWithPreposition) {
+      const strongSubs = trySplitWithPreposition()
+      if (strongSubs) {
         for (const h of strongSubs) {
           if (h.bestFood) pushMatchedChunk(h.sub, h.bestFood, h.bestScore, h.usedStore)
         }
