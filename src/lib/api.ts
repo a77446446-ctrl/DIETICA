@@ -101,6 +101,7 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   logoutUser: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+  enterLocalDev: () => request<{ ok: boolean }>('/api/auth/local-enter', { method: 'POST' }),
   getState: (signal?: AbortSignal) => request<AppState>('/api/state', { signal }),
   getMaxLaunchConfig: () => request<{ enabled: boolean; launchUrl: string | null }>('/api/max/config'),
   async openMaxSession(initData: string, signal?: AbortSignal) {

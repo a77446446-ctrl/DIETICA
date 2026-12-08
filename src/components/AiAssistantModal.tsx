@@ -188,7 +188,10 @@ async function encodeAudioBlobForTranscribe(blob: Blob): Promise<{ audioBase64: 
     try {
       ctx = new AudioCtx()
       const arrayBuffer = await blob.arrayBuffer()
-      const decoded = await ctx.decodeAudioData(arrayBuffer.slice(0))
+      const decoded = await Promise.race([
+        ctx.decodeAudioData(arrayBuffer.slice(0)),
+        new Promise<never>((_, reject) => window.setTimeout(() => reject(new Error('decode_timeout')), 5000)),
+      ])
       return { audioBase64: encodeMono16kWavBase64(decoded), format: 'wav' }
     } catch {
       // Если браузер не декодировал формат, отправим исходный контейнер
@@ -2271,13 +2274,24 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                 />
                 <button
                   type="button"
-                  disabled={loading || !textInput.trim()}
+                  disabled={loading || transcribingVoice || !textInput.trim()}
                   onClick={submitVoiceText}
                   className="pill-btn accent assistant-voice-submit"
                 >
-                  Разобрать
+                  {transcribingVoice ? 'Расшифровываем…' : 'Разобрать'}
                 </button>
               </div>
+
+              {!loading && errorMsg && (
+                <div className="rounded-2xl p-3 text-xs border border-[var(--c-danger)]/40 bg-[var(--c-danger)]/10 text-[var(--c-danger)] font-medium">
+                  <p>{errorMsg}</p>
+                  {canRetryAnalysis && (
+                    <button type="button" className="assistant-clarify-trigger mt-2" onClick={retryAnalysis}>
+                      Проверить ещё раз
+                    </button>
+                  )}
+                </div>
+              )}
 
               <div className="flex flex-wrap gap-1.5">
                   {[
@@ -2560,7 +2574,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
             />
           )}
 
-          {!loading && errorMsg && (
+          {!loading && errorMsg && mode !== 'voice' && (
             <div className="rounded-2xl p-3 text-xs border border-[var(--c-danger)]/40 bg-[var(--c-danger)]/10 text-[var(--c-danger)] font-medium">
               <p>{errorMsg}</p>
               {canRetryAnalysis && mode !== 'barcode' && (

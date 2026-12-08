@@ -46,6 +46,38 @@ function formatDateRu(iso: string | null | undefined): string {
   })
 }
 
+function describeModelOption(modelId: string, kind: 'vision' | 'text'): string {
+  const m = modelId.toLowerCase()
+  if (/^gemini.*flash/i.test(m)) {
+    return kind === 'vision'
+      ? `${modelId} (рекомендуется · фото, голос, быстро)`
+      : `${modelId} (рекомендуется · быстрый разбор и голос)`
+  }
+  if (/^gemini/i.test(m)) {
+    return `${modelId} (фото, голос и текст · точная)`
+  }
+  if (/^gpt-(?:5\.4-mini|4o-mini)/i.test(m)) {
+    return kind === 'vision'
+      ? `${modelId} (рекомендуется · стабильно для фото)`
+      : `${modelId} (рекомендуется · стабильный разбор и советы)`
+  }
+  if (/^gpt-/i.test(m)) {
+    return `${modelId} (фото и сложный текст · выше расход)`
+  }
+  if (/^claude.*haiku/i.test(m)) {
+    return `${modelId} (быстрая · фото и текст, без аудио)`
+  }
+  if (/^claude/i.test(m)) {
+    return `${modelId} (фото и текст · без аудио, выше расход)`
+  }
+  if (/^deepseek|^glm/i.test(m)) {
+    return kind === 'vision'
+      ? `${modelId} (только текст · не подходит для фото)`
+      : `${modelId} (только текст · без фото и аудио)`
+  }
+  return `${modelId} (универсальная)`
+}
+
 export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   onConfigChanged,
   onNotify,
@@ -854,7 +886,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
             <select value={visionModel} onChange={(e) => setVisionModel(e.target.value)} className="bio-select font-normal">
               {modelChoices.map((m) => (
                 <option key={m} value={m}>
-                  {m}
+                  {describeModelOption(m, 'vision')}
                 </option>
               ))}
             </select>
@@ -865,12 +897,16 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
             <select value={textModel} onChange={(e) => setTextModel(e.target.value)} className="bio-select font-normal">
               {modelChoices.map((m) => (
                 <option key={m} value={m}>
-                  {m}
+                  {describeModelOption(m, 'text')}
                 </option>
               ))}
             </select>
           </label>
         </div>
+
+        <p className="text-xs text-[var(--text-muted)]">
+          Рекомендация для DIETICA: для фото и голоса лучше всего подходят <strong className="text-[var(--text-secondary)]">gemini-3.8-flash</strong> или <strong className="text-[var(--text-secondary)]">gpt-5.4-mini</strong>. Модели DeepSeek и GLM работают только с текстом.
+        </p>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-3 border-t border-[var(--glass-border)]">
           <label className="flex items-center gap-2.5 text-xs text-[var(--text-secondary)] cursor-pointer">

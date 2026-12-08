@@ -313,7 +313,15 @@ async function saveAiUsage(snapshot, providerUsage, failure) {
     const sameProvider =
       current.aiConfig.apiKey === snapshot.aiConfig.apiKey && current.aiConfig.baseUrl === snapshot.aiConfig.baseUrl
     if (!sameProvider) return current
-    const meta = maxMode ? { ...providerUsage.meta, summary: 'Запрос из личного дневника MAX' } : providerUsage.meta
+    const meta = maxMode
+      ? {
+          ...providerUsage.meta,
+          summary:
+            providerUsage.meta?.status === 'error' && providerUsage.meta?.summary
+              ? `MAX · ${providerUsage.meta.summary}`
+              : 'Запрос из личного дневника MAX',
+        }
+      : providerUsage.meta
     const tmpHolder = { aiConfig: current.aiConfig, tokenStats: { ...current.tokenStats }, usageLogs: [] }
     const logEntry = applyTokenUsageToStats(tmpHolder, providerUsage.tokens, meta)
     if (failure?.statusCode === 402) {
@@ -333,6 +341,7 @@ function describeAiFailureSummary(err) {
   if (err?.statusCode === 429) return 'PositionAPI ограничил запросы (429)'
   if (err?.statusCode === 402) return 'Исчерпан баланс PositionAPI (402)'
   if (err?.statusCode === 401 || err?.statusCode === 403) return `Ошибка авторизации PositionAPI (${err.statusCode})`
+  if (err?.statusCode) return `Ошибка ответа PositionAPI (HTTP ${err.statusCode})`
   return 'Ошибка ответа PositionAPI'
 }
 
@@ -418,6 +427,7 @@ async function handleApi(req, res, urlObj) {
     return sendJson(res, 200, {
       adminInitialized: initialized,
       maxMode,
+      localDevAvailable: Boolean(localDevDefaultUserId && !maxMode),
       launchUrl: maxConfig?.launchUrl || null,
       authenticated: Boolean(userState),
       user: userState
@@ -468,6 +478,15 @@ async function handleApi(req, res, urlObj) {
       200,
       { ok: true, user },
       { 'Set-Cookie': cookies.length === 1 ? cookies[0] : cookies },
+    )
+  }
+
+  if (pathname === '/api/auth/local-enter' && method === 'POST' && localDevDefaultUserId && !maxMode) {
+    return sendJson(
+      res,
+      200,
+      { ok: true },
+      { 'Set-Cookie': buildCookie('dietica_local_logged_out', '', 0) },
     )
   }
 

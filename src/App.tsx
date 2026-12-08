@@ -660,6 +660,27 @@ export function App() {
               <button type="submit" disabled={authBusy} className="pill-btn accent w-full py-2.5">
                 {authBusy ? 'Подождите…' : authMode === 'register' ? 'Создать личный дневник' : 'Войти в дневник'}
               </button>
+              {authSession?.localDevAvailable && (
+                <button
+                  type="button"
+                  disabled={authBusy}
+                  onClick={async () => {
+                    setAuthBusy(true)
+                    setAuthError('')
+                    try {
+                      await api.enterLocalDev()
+                      await loadState()
+                    } catch (err) {
+                      setAuthError(err instanceof Error ? err.message : 'Не удалось открыть локальный профиль')
+                    } finally {
+                      setAuthBusy(false)
+                    }
+                  }}
+                  className="pill-btn w-full py-2.5 justify-center"
+                >
+                  Войти в локальный профиль
+                </button>
+              )}
             </form>
 
             <div className="pt-2 border-t border-[var(--glass-border)] flex justify-between items-center text-[11px] text-[var(--text-muted)]">

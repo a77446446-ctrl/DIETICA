@@ -184,6 +184,7 @@ export interface AiPublicStatus {
 export interface AuthSessionState {
   adminInitialized: boolean
   maxMode: boolean
+  localDevAvailable?: boolean
   launchUrl: string | null
   authenticated: boolean
   user: { id: string; username: string | null; displayName: string } | null

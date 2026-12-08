@@ -8,38 +8,102 @@ const VISION_FALLBACK_RESERVE_MS = 20000
 const PREFERRED_VISION_MODELS = [
   'gemini-3.8-flash',
   'gemini-3.7-flash',
+  'gemini-2.5-flash',
+  'gemini-2.5-pro',
+  'gemini-2.0-flash',
   'gpt-5.4-mini',
   'gpt-5.4',
+  'gpt-4o-mini',
+  'gpt-4o',
   'claude-haiku-4-5-20251001',
   'claude-sonnet-5',
+  'claude-sonnet-4-5',
+  'claude-3-5-sonnet',
   'gpt-5.5',
   'gpt-6-astra',
   'grok-4.70',
 ]
 
+const PREFERRED_AUDIO_MODELS = [
+  'gemini-3.8-flash',
+  'gemini-3.7-flash',
+  'gemini-2.5-flash',
+  'gemini-2.5-pro',
+  'gemini-2.0-flash',
+  'gpt-4o-mini-audio-preview',
+  'gpt-4o-audio-preview',
+  'gpt-5.4-mini',
+  'gpt-5.4',
+  'gpt-4o-mini',
+  'gpt-4o',
+]
+
 const PREFERRED_TEXT_MODELS = [
   'gemini-3.8-flash',
   'gemini-3.7-flash',
+  'gemini-2.5-flash',
   'gpt-5.4-mini',
+  'gpt-4o-mini',
   'deepseek-v4-flash',
   'claude-haiku-4-5-20251001',
   'gpt-5.4',
+  'gpt-4o',
   'claude-sonnet-5',
   'gpt-6-astra',
 ]
 
 const NON_CHAT_MODELS = new Set(['gpt-image-2', 'gpt-image-2.5', 'codex-auto-review'])
 
+function isTextOnlyModel(model) {
+  const m = String(model || '').toLowerCase()
+  return /^deepseek/i.test(m) || /codex|embed|whisper|tts|image/i.test(m)
+}
+
+function isAudioCapableModel(model) {
+  const m = String(model || '').toLowerCase()
+  if (isTextOnlyModel(m) || /^claude/i.test(m)) return false
+  return /^gemini/i.test(m) || /audio/i.test(m) || /^gpt-(?:4o|5)/i.test(m)
+}
+
+function isVisionCapableModel(model) {
+  const m = String(model || '').toLowerCase()
+  if (isTextOnlyModel(m)) return false
+  return /^gemini|^gpt-(?:4o|5|6)|^claude|^grok/i.test(m)
+}
+
 export function pickPreferredModel(availableModels, currentModel, kind = 'text') {
   const list = Array.isArray(availableModels) ? availableModels.filter((m) => m && !NON_CHAT_MODELS.has(m)) : []
-  if (list.length === 0) return currentModel || 'gpt-5.4-mini'
-  if (currentModel && list.includes(currentModel)) return currentModel
+  const compatible = (m) => {
+    if (!m || NON_CHAT_MODELS.has(m)) return false
+    if (kind === 'vision') return !isTextOnlyModel(m)
+    if (kind === 'audio') return isAudioCapableModel(m)
+    return true
+  }
 
-  const priorities = kind === 'vision' ? PREFERRED_VISION_MODELS : PREFERRED_TEXT_MODELS
+  if (list.length === 0) {
+    if (compatible(currentModel)) return currentModel
+    return kind === 'audio' ? 'gemini-2.5-flash' : 'gpt-5.4-mini'
+  }
+  if (currentModel && list.includes(currentModel) && compatible(currentModel)) return currentModel
+
+  const priorities =
+    kind === 'audio'
+      ? PREFERRED_AUDIO_MODELS
+      : kind === 'vision'
+        ? PREFERRED_VISION_MODELS
+        : PREFERRED_TEXT_MODELS
   for (const candidate of priorities) {
     if (list.includes(candidate)) return candidate
   }
-  return list[0]
+  if (kind === 'audio') {
+    const dynamicAudio = list.find((m) => isAudioCapableModel(m))
+    if (dynamicAudio) return dynamicAudio
+  }
+  if (kind === 'vision') {
+    const dynamicVision = list.find((m) => isVisionCapableModel(m))
+    if (dynamicVision) return dynamicVision
+  }
+  return list.find((m) => compatible(m)) || list[0]
 }
 
 function normalizeBaseUrl(url, fallback = 'https://positionapi.top/v1') {
@@ -729,14 +793,28 @@ export async function callPositionChatCompletion({
   }
 
   const primaryModel = pickPreferredModel(availableModels, model, kind)
+  const preferredList =
+    kind === 'audio'
+      ? PREFERRED_AUDIO_MODELS
+      : kind === 'vision'
+        ? PREFERRED_VISION_MODELS
+        : PREFERRED_TEXT_MODELS
+  const dynamicExtras =
+    availableModels.length > 0
+      ? availableModels.filter((m) => {
+          if (!m || NON_CHAT_MODELS.has(m)) return false
+          if (kind === 'audio') return isAudioCapableModel(m)
+          if (kind === 'vision') return isVisionCapableModel(m)
+          return true
+        })
+      : []
   const fallbackCandidates = Array.from(
     new Set([
       primaryModel,
-      ...(kind === 'vision' ? PREFERRED_VISION_MODELS : PREFERRED_TEXT_MODELS).filter(
-        (m) => availableModels.length === 0 || availableModels.includes(m),
-      ),
+      ...preferredList.filter((m) => availableModels.length === 0 || availableModels.includes(m)),
+      ...dynamicExtras,
     ]),
-  ).slice(0, 3)
+  ).slice(0, 4)
 
   return runWithAiQueueSlot(
     async () => {
@@ -791,9 +869,12 @@ export async function callPositionChatCompletion({
                 if (retryErr.statusCode === 429) retryErr.isRateLimit = true
               }
             }
+            if (remainingModels > 0 && deadline - Date.now() > 3000) {
+              continue
+            }
             throw lastError
           }
-          const retryableCodes = new Set([400, 403, 404, 500, 502, 503, 504])
+          const retryableCodes = new Set([400, 403, 404, 415, 422, 500, 502, 503, 504])
           if (err.statusCode && !retryableCodes.has(err.statusCode)) throw err
         }
       }
@@ -1080,7 +1161,7 @@ export async function transcribeAudioWithPositionApi(db, { audioBase64, format =
     throw new Error('Пустая аудиозапись')
   }
 
-  const audioModel = pickPreferredModel(availableModels, db.aiConfig?.visionModel || db.aiConfig?.textModel, 'vision')
+  const audioModel = pickPreferredModel(availableModels, db.aiConfig?.visionModel || db.aiConfig?.textModel, 'audio')
   const systemPrompt =
     'Ты система распознавания русской речи для дневника питания. ' +
     'Расшифруй аудиозапись пользователя в одну обычную строку на русском языке: названия блюд, количество, вес, способ приготовления. ' +
@@ -1091,7 +1172,7 @@ export async function transcribeAudioWithPositionApi(db, { audioBase64, format =
     const completion = await callPositionChatCompletion({
       aiConfig: db.aiConfig,
       availableModels,
-      kind: 'vision',
+      kind: 'audio',
       model: audioModel,
       temperature: 0,
       messages: [
@@ -1129,7 +1210,7 @@ export async function transcribeAudioWithPositionApi(db, { audioBase64, format =
     }
   } catch (chatErr) {
     const status = chatErr?.statusCode
-    if (status !== 400 && status !== 404 && status !== 415 && status !== 422) {
+    if (status === 401 || status === 402) {
       throw chatErr
     }
     // Запасной путь через OpenAI-совместимый /audio/transcriptions
@@ -1143,53 +1224,62 @@ export async function transcribeAudioWithPositionApi(db, { audioBase64, format =
       mp4: 'audio/mp4',
       m4a: 'audio/mp4',
     }
-    const form = new FormData()
-    form.append('file', new Blob([audioBuffer], { type: mimeByFormat[safeFormat] || 'audio/wav' }), `voice.${safeFormat}`)
-    form.append('model', 'whisper-1')
-    form.append('language', 'ru')
-    const res = await runWithAiQueueSlot(() =>
-      fetchWithTimeout(
-        `${baseUrl}/audio/transcriptions`,
-        {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${apiKey}`,
-            Accept: 'application/json',
-            'User-Agent': 'DIETICA/1.0',
+    let lastTransErr = chatErr
+    for (const whisperModel of ['whisper-1', 'gpt-4o-mini-transcribe']) {
+      const form = new FormData()
+      form.append('file', new Blob([audioBuffer], { type: mimeByFormat[safeFormat] || 'audio/wav' }), `voice.${safeFormat}`)
+      form.append('model', whisperModel)
+      form.append('language', 'ru')
+      try {
+        const res = await runWithAiQueueSlot(() =>
+          fetchWithTimeout(
+            `${baseUrl}/audio/transcriptions`,
+            {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${apiKey}`,
+                Accept: 'application/json',
+                'User-Agent': 'DIETICA/1.0',
+              },
+              body: form,
+            },
+            35000,
+          ),
+        )
+        const raw = await res.text()
+        let data = null
+        try {
+          data = JSON.parse(raw)
+        } catch {
+          // ignore
+        }
+        if (!res.ok) {
+          const err = new Error(data?.error?.message || `HTTP ${res.status}`)
+          err.statusCode = res.status
+          err.latencyMs = Date.now() - startedAt
+          lastTransErr = err
+          continue
+        }
+        const cleanText = String(data?.text || '')
+          .replace(/^["«»'\s]+|["«»'\s]+$/g, '')
+          .replace(/\s+/g, ' ')
+          .trim()
+        return {
+          text: cleanText,
+          providerUsage: {
+            tokens: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
+            meta: {
+              action: 'voice_transcribe',
+              model: whisperModel,
+              latencyMs: Date.now() - startedAt,
+              summary: cleanText ? cleanText.slice(0, 80) : 'Пустая диктовка',
+            },
           },
-          body: form,
-        },
-        35000,
-      ),
-    )
-    const raw = await res.text()
-    let data = null
-    try {
-      data = JSON.parse(raw)
-    } catch {
-      // ignore
+        }
+      } catch (err) {
+        lastTransErr = err
+      }
     }
-    if (!res.ok) {
-      const err = new Error(data?.error?.message || `HTTP ${res.status}`)
-      err.statusCode = res.status
-      err.latencyMs = Date.now() - startedAt
-      throw err
-    }
-    const cleanText = String(data?.text || '')
-      .replace(/^["«»'\s]+|["«»'\s]+$/g, '')
-      .replace(/\s+/g, ' ')
-      .trim()
-    return {
-      text: cleanText,
-      providerUsage: {
-        tokens: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
-        meta: {
-          action: 'voice_transcribe',
-          model: 'whisper-1',
-          latencyMs: Date.now() - startedAt,
-          summary: cleanText ? cleanText.slice(0, 80) : 'Пустая диктовка',
-        },
-      },
-    }
+    throw lastTransErr
   }
 }
