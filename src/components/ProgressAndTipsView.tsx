@@ -64,7 +64,8 @@ export const ProgressAndTipsView: React.FC<ProgressAndTipsViewProps> = ({
   const todayEntries = useMemo(() => diary.filter((entry) => entry.date === selectedDate), [diary, selectedDate])
   const todaySummary = useMemo(() => summarizeEntries(todayEntries), [todayEntries])
   const waterMl = waterByDate[selectedDate] || 0
-  const effectiveGoal = targets.kcal + Math.round((stepsBurnedKcal || 0) * 0.5)
+  const hasGoal = targets.kcal > 0
+  const effectiveGoal = hasGoal ? targets.kcal + Math.round((stepsBurnedKcal || 0) * 0.5) : 0
   const healthProfile = useMemo(() => resolveHealthProfile(profile), [profile])
   const review = buildDayReview({ selectedDate, now: autoReviewAt || openedAt, profile, targets: { ...targets, kcal: effectiveGoal }, eaten: todaySummary, waterMl })
   const canRequestMenu = aiStatus.configured && !healthProfile.requiresReviewBeforeMenu && review.remaining > 0
@@ -136,7 +137,7 @@ export const ProgressAndTipsView: React.FC<ProgressAndTipsViewProps> = ({
     <div className="space-y-5">
       {/* Верхний блок: Индекс баланса + Сводка */}
       <div className="analytics-top">
-        <section ref={indexCard} tabIndex={-1} aria-labelledby="day-balance-title"
+        {hasGoal && <section ref={indexCard} tabIndex={-1} aria-labelledby="day-balance-title"
           className="bio-card glass day-balance-card flex flex-col items-center justify-center text-center">
           <div className="relative w-[136px] h-[136px] grid place-items-center">
             <svg width="136" height="136" viewBox="0 0 136 136">
@@ -209,7 +210,7 @@ export const ProgressAndTipsView: React.FC<ProgressAndTipsViewProps> = ({
               </div>
             ))}
           </div>
-        </section>
+        </section>}
 
         <div className="bio-card glass flex flex-col justify-between gap-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -254,7 +255,7 @@ export const ProgressAndTipsView: React.FC<ProgressAndTipsViewProps> = ({
             </p>
           )}
 
-          <div className="day-review-summary space-y-2">
+          {hasGoal ? <div className="day-review-summary space-y-2">
             <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
               <strong className={review.remaining < 0 ? 'text-[var(--c-danger)]' : 'text-[var(--accent-ink)]'}>
                 {review.remaining < 0 ? `Выше ориентира на ${-review.remaining} ккал`
@@ -268,7 +269,9 @@ export const ProgressAndTipsView: React.FC<ProgressAndTipsViewProps> = ({
               <p className="text-xs text-[var(--text-secondary)]">При следующем приёме пищи отдайте предпочтение блюдам без жарки и жирных соусов.</p>
             )}
             <p className="text-xs text-[var(--text-secondary)]"><strong className="text-[var(--text-primary)]">Вода</strong> · {review.waterLabel}. {review.waterNote}</p>
-          </div>
+          </div> : <p className="text-sm text-[var(--text-secondary)]">
+            За день записано {todaySummary.kcal} ккал. Заполните профиль в настройках, чтобы увидеть сравнение с дневной целью.
+          </p>}
 
           {tipsError?.key === requestKey && (
             <div className="rounded-xl p-3 text-xs border border-[var(--c-danger)]/40 bg-[var(--c-danger)]/10 text-[var(--c-danger)]">
@@ -366,13 +369,13 @@ export const ProgressAndTipsView: React.FC<ProgressAndTipsViewProps> = ({
               <KaloriumIcon name="kalorii-7-dney" className="w-5 h-5" />
               <div className="section-title">Калории за 7 дней</div>
             </div>
-            <span className="mono text-xs text-[var(--text-muted)]">Цель: {targets.kcal} ккал</span>
+            {hasGoal && <span className="mono text-xs text-[var(--text-muted)]">Цель {targets.kcal} ккал</span>}
           </div>
           <div className="bar-chart">
-            <div className="goal-line" style={{ bottom: `${goalLineBottomPct}%` }} />
+            {hasGoal && <div className="goal-line" style={{ bottom: `${goalLineBottomPct}%` }} />}
             {last7Days.map((day) => {
               const h = day.kcal > 0 ? Math.max(8, Math.min(100, Math.round((day.kcal / maxDayKcal) * 100))) : 5
-              const over = day.kcal > targets.kcal * 1.05
+              const over = hasGoal && day.kcal > targets.kcal * 1.05
               return (
                 <div key={day.iso} className="chart-col">
                   <div className="chart-tip mono">{day.kcal} ккал</div>
@@ -497,12 +500,12 @@ export const ProgressAndTipsView: React.FC<ProgressAndTipsViewProps> = ({
             {healthProfile.activeAdjustments.map((adj, idx) => (
               <div key={idx}>• {adj}</div>
             ))}
-            <div className="pt-1 text-[11px] text-[var(--text-muted)]">
+            {hasGoal && <div className="pt-1 text-[11px] text-[var(--text-muted)]">
               Текущая цель: <strong className="mono text-[var(--text-primary)]">{targets.kcal} ккал</strong> · Белки{' '}
               <strong className="mono text-[var(--c-protein)]">{targets.protein} г</strong> · Жиры{' '}
               <strong className="mono text-[var(--c-fat)]">{targets.fat} г</strong> · Углеводы{' '}
               <strong className="mono text-[var(--c-carb)]">{targets.carbs} г</strong>
-            </div>
+            </div>}
           </div>
         )}
       </section>

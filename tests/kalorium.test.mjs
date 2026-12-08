@@ -107,7 +107,19 @@ test('Готовность базы, безопасное создание пе�
   const reg2 = await request('POST', '/api/auth/register', { username: 'bob', password: 'BobPassword123', displayName: 'Боб' })
   assert.equal(reg2.status, 201)
   const bobCookie = reg2.headers['Set-Cookie'].split(';')[0]
-  assert.equal((await request('GET', '/api/state', undefined, { cookie: bobCookie })).result.profile.name, 'Боб')
+  const fresh = (await request('GET', '/api/state', undefined, { cookie: bobCookie })).result
+  assert.equal(fresh.profile.name, 'Боб')
+  assert.deepEqual([fresh.profile.gender, fresh.profile.age, fresh.profile.heightCm, fresh.profile.weightKg], ['', 0, 0, 0])
+  assert.equal(fresh.profile.goal, 'maintain')
+  assert.equal(calculateDailyTargets(fresh.profile).kcal, 0)
+  assert.equal(resolveHealthProfile({ ...fresh.profile, labResults: { hemoglobinGl: 125 } }).readings.hemoglobinGl.direction, 'unrated')
+  assert.deepEqual(fresh.weightHistory, [])
+  const profile = await request('PUT', '/api/profile', { gender: 'male', age: 30, heightCm: 180, weightKg: 80 }, { cookie: bobCookie })
+  assert.equal(profile.status, 200)
+  assert.equal(profile.result.weightHistory[0].weightKg, 80)
+  const measured = (await request('GET', '/api/state', undefined, { cookie: bobCookie })).result
+  assert.ok(calculateDailyTargets(measured.profile).kcal > 0)
+  assert.equal(measured.weightHistory[0].weightKg, 80)
   assert.equal((await request('GET', '/api/state', undefined, { cookie: userCookie })).result.profile.name, 'Алиса')
 })
 
@@ -382,11 +394,40 @@ test('Разбор каши на молоке использует готово�
   const extraMilk = analyzeTextLocally('овсянка на молоке плюс молоко 80 мл', BUILTIN_FOODS)
   assert.deepEqual(extraMilk.items.map(({ foodId, grams }) => [foodId, grams]), [['grain-oatmeal-milk', 250], ['dairy-milk-25', 80]])
 
-  const split = analyzeTextLocally('гречневая каша на молоке 250 г', BUILTIN_FOODS)
-  assert.equal(split.allSegmentsMatched, true)
-  assert.equal(split.items.length, 2)
-  assert.ok(split.items.every((item) => item.portionNeedsReview && item.portionNote.includes('250 г')))
-  assert.equal(canAutoLogFood(split, undefined, 0.72), false)
+  const missingRecipe = analyzeTextLocally('гречневая каша на молоке 250 г', BUILTIN_FOODS)
+  assert.equal(missingRecipe.allSegmentsMatched, false)
+  assert.equal(missingRecipe.items.length, 0)
+  assert.match(missingRecipe.unresolvedItems[0].name, /на молоке 250 г/)
+  assert.equal(canAutoLogFood(missingRecipe, undefined, 0.72), false)
+})
+
+test('Обычные составные фразы сохраняют границы, условия и порции из аудита', async () => {
+  const check = async (text) => {
+    const response = await request('POST', '/api/foods/match-text', { text }, { cookie: userCookie })
+    assert.equal(response.status, 200)
+    assert.equal(canAutoLogFood(response.result, undefined, 0.72), false, text)
+    return response.result
+  }
+  const lunch = await check('Рис варёный 120 г, куриная грудка запечённая 130 г, компот 200 мл')
+  assert.ok(lunch.items.some(({ name, grams }) => /рис/i.test(name) && grams === 120))
+  assert.ok(lunch.items.some(({ name, grams }) => /грудк/i.test(name) && grams === 130))
+  assert.ok(lunch.items.some(({ name, grams }) => /компот/i.test(name) && grams === 200) ||
+    lunch.unresolvedItems.some(({ name }) => /компот.*200/i.test(name)))
+  assert.ok(lunch.items.every(({ name }) => !/морс/i.test(name)))
+  const porridge = await check('Гречневая каша с молоком 180 г плюс яблоко 100 г')
+  assert.ok(porridge.items.some(({ name, grams }) => /яблок/i.test(name) && grams === 100))
+  const matchedPorridge = porridge.items.filter(({ name }) => /греч/i.test(name))
+  assert.ok(matchedPorridge.length === 0 || (matchedPorridge.length === 1 && matchedPorridge[0].grams === 180))
+  assert.ok(porridge.items.every(({ name }) => !/^молоко/i.test(name)))
+  const omelet = await check('Омлет без молока из трёх яиц плюс два ржаных тоста')
+  assert.ok(omelet.items.every(({ name }) => !/омлет.*(?:на молоке|с молоком)|хлопья|пшенич/i.test(name)))
+  const toast = omelet.items.find(({ name }) => /тост/i.test(name))
+  if (toast) assert.match(toast.name, /ржан/i)
+  const coffee = await check('Кофе чёрный без сахара и йогурт без сахара 150 г')
+  assert.ok(coffee.items.some(({ name }) => /кофе/i.test(name)))
+  assert.ok(coffee.items.every(({ name }) => !/чай/i.test(name)))
+  assert.ok(coffee.items.some(({ name, grams }) => /йогурт/i.test(name) && grams === 150) ||
+    coffee.unresolvedItems.some(({ name }) => /йогурт.*150/i.test(name)))
 })
 
 test('Медкарта сохраняет пустые поля и выбирает последний анализ по дате', async () => {
@@ -543,7 +584,7 @@ test('Сканер извлекает номер товара из EAN, UPC, GS1
   assert.equal(getProductCode('https://example.test/product?code=09526064055028', 'QRCode'), null)
 })
 
-test('Серверный каталог ищет среди тысяч товаров с сетями и пополняется по штрихкоду', async () => {
+test('Карточка по штрихкоду видна владельцу и публикуется только после проверки', async () => {
   const search = await request('GET', '/api/foods/search?q=' + encodeURIComponent('яблоко') + '&limit=10', undefined, { cookie: userCookie })
   assert.equal(search.status, 200)
   assert.ok(search.result.catalogTotal >= 15000)
@@ -562,7 +603,25 @@ test('Серверный каталог ищет среди тысяч това�
     carbsPer100: 1.8,
   }, { cookie: userCookie })
   assert.equal(contrib.status, 201)
-  assert.equal(contrib.result.added, true)
+  assert.equal(contrib.result.submitted, true)
+  const id = contrib.result.item.id
+  const login = await request('POST', '/api/auth/login', { username: 'bob', password: 'BobPassword123' })
+  const otherCookie = login.headers['Set-Cookie'].split(';')[0]
+  const testVisibility = async (cookie) => (await request('POST', '/api/foods/by-ids', { ids: [id] }, { cookie })).result.items
+  assert.equal((await testVisibility(otherCookie)).length, 0)
+  assert.equal((await testVisibility(userCookie))[0].source, 'pending')
+  assert.equal((await request('GET', '/api/admin/catalog?source=pending', undefined, { cookie: adminCookie })).result.items[0].id, id)
+  assert.equal((await request('POST', '/api/admin/catalog/review', { id, approve: true }, { cookie: userCookie })).status, 401)
+  assert.equal((await request('POST', '/api/admin/catalog/review', { id, approve: true }, { cookie: adminCookie })).status, 200)
+  assert.equal((await testVisibility(otherCookie))[0].source, 'community')
+  assert.equal((await request('POST', '/api/admin/catalog/review', { id, approve: true }, { cookie: adminCookie })).status, 409)
+
+  const invalid = await request('POST', '/api/foods/contribute', {
+    name: 'Пробный батончик', kcalPer100: 4, proteinPer100: 100, fatPer100: 8, carbsPer100: 0,
+  }, { cookie: userCookie })
+  assert.equal(invalid.status, 400)
+  const invalidImported = await request('GET', '/api/foods/search?q=' + encodeURIComponent('Мармелад baby fox'), undefined, { cookie: userCookie })
+  assert.ok(invalidImported.result.items.every(({ name }) => name !== 'Мармелад baby fox'))
 
   const cachedBarcode = await request('GET', '/api/barcode/4609998887776', undefined, { cookie: userCookie })
   assert.equal(cachedBarcode.status, 200)
@@ -732,7 +791,8 @@ test('Тайм-аут анализа фото оставляет время ре
 
   assert.equal((await callPositionChatCompletion(request)).model, models.at(-1))
   assert.deepEqual(calls, models)
-  assert.deepEqual(budgets, [55000, 20000, 20000])
+  assert.equal(budgets.reduce((sum, budget) => sum + budget, 0), 65000)
+  assert.ok(budgets.every((budget) => budget >= 15000))
 
   fetchMock.mock.mockImplementation(async () => new Response(null, { status: 504 }))
   await assert.rejects(callPositionChatCompletion(request), { statusCode: 504, isTimeout: true })

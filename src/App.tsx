@@ -276,24 +276,28 @@ export function App() {
     return [...state.customFoods, ...BUILTIN_FOODS]
   }, [state])
 
-  const targets = useMemo(() => {
-    if (!state) {
-      return calculateDailyTargets({
-        name: 'Мой профиль',
-        gender: 'male',
-        age: 32,
-        heightCm: 178,
-        weightKg: 82,
-        targetWeightKg: 75,
-        activity: 'moderate',
-        goal: 'lose',
-        pace: 'normal',
-        waterGoalMl: 2400,
-        manualTargets: null,
-      })
+  const targets = useMemo(() => calculateDailyTargets(state?.profile), [state])
+
+  useEffect(() => {
+    if (!authSession?.maxMode || !window.visualViewport) return
+    const root = document.documentElement
+    const viewport = window.visualViewport
+    const updateViewport = () => {
+      root.style.setProperty('--max-visible-height', `${Math.floor(viewport.height)}px`)
+      root.style.setProperty('--max-visible-top', `${Math.round(viewport.offsetTop)}px`)
+      root.toggleAttribute('data-max-keyboard', root.clientHeight - viewport.height > 100)
     }
-    return calculateDailyTargets(state.profile)
-  }, [state])
+    updateViewport()
+    viewport.addEventListener('resize', updateViewport)
+    viewport.addEventListener('scroll', updateViewport)
+    return () => {
+      viewport.removeEventListener('resize', updateViewport)
+      viewport.removeEventListener('scroll', updateViewport)
+      root.style.removeProperty('--max-visible-height')
+      root.style.removeProperty('--max-visible-top')
+      root.removeAttribute('data-max-keyboard')
+    }
+  }, [authSession?.maxMode])
 
   // Синхронизируем динамический цветовой сдвиг при переборе калорий (body.is-overage)
   useEffect(() => {
@@ -305,7 +309,7 @@ export function App() {
     const totals = summarizeEntries(dayEntries)
     const burned = state.stepsByDate[selectedDate]?.burnedKcal || 0
     const effectiveGoal = targets.kcal + Math.round(burned * 0.5)
-    document.body.classList.toggle('is-overage', tab !== 'admin' && totals.kcal > effectiveGoal)
+    document.body.classList.toggle('is-overage', tab !== 'admin' && targets.kcal > 0 && totals.kcal > effectiveGoal)
   }, [state, selectedDate, targets.kcal, tab])
 
   const handleOpenAi = useCallback(
@@ -477,9 +481,9 @@ export function App() {
   }
 
   const handleUpdateProfile = async (patch: Partial<UserProfile>) => {
-    const { profile } = await api.updateProfile(patch)
-    setState((prev) => (prev ? { ...prev, profile } : prev))
-    return profile
+    const updated = await api.updateProfile(patch)
+    setState((prev) => (prev ? { ...prev, ...updated } : prev))
+    return updated.profile
   }
 
   const handleToggleFavorite = async (foodId: string) => {
@@ -499,7 +503,7 @@ export function App() {
           }
         : prev,
     )
-    notify(res.contributed ? 'Продукт добавлен и сохранён в общую базу' : 'Свой продукт добавлен в базу')
+    notify(res.submitted ? 'Продукт сохранён у вас и отправлен на проверку' : 'Продукт сохранён в личной базе')
   }
 
   const handleDeleteCustomFood = async (id: string) => {
@@ -979,7 +983,6 @@ export function App() {
             {tab === 'database' && (
               <FoodDatabaseView
                 allFoods={allFoods}
-                personalMode={state.personalMode}
                 catalogTotal={state.catalogTotal}
                 communityCount={state.communityCount}
                 favoriteFoodIds={state.favoriteFoodIds}
@@ -1170,13 +1173,14 @@ export function App() {
         }}
         onSaveItems={handleAddDiaryItems}
         onDeleteItems={handleDeleteDiaryItems}
-        onCatalogUpdated={(catalogTotal, communityCount) =>
+        onCatalogUpdated={(catalogTotal, communityCount, customFoods) =>
           setState((prev) =>
             prev
               ? {
                   ...prev,
                   catalogTotal: catalogTotal ?? prev.catalogTotal,
                   communityCount: communityCount ?? prev.communityCount,
+                  customFoods: customFoods ?? prev.customFoods,
                 }
               : prev,
           )

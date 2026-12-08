@@ -14,7 +14,7 @@ import {
 } from '../src/lib/nutrition.ts'
 import { mapFoodRow } from './db.mjs'
 import { FOOD_REFERENCES } from './food-references.mjs'
-import { getPool } from './pg.mjs'
+import { getPool, withTransaction } from './pg.mjs'
 
 const STORE_CANONICAL = [
   [/пят[её]роч|pyaterochka|5ka/i, 'Пятёрочка'],
@@ -149,7 +149,9 @@ export async function getSharedCatalogIndex() {
     // Сортируем порядок регистрации: builtin -> community/barcode -> catalog -> reference
     const order = { builtin: 0, community: 1, barcode: 1, ai: 2, catalog: 3, reference: 4 }
     mapped.sort((a, b) => (order[a.source] ?? 3) - (order[b.source] ?? 3))
-    for (const item of mapped) register(item)
+    for (const item of mapped) {
+      if (item.source === 'builtin' || item.source === 'reference' || !catalogQualityIssue(item)) register(item)
+    }
 
     // На случай если таблица справочников ещё пуста в локальном тесте — подстраховка встроенным списком
     for (const item of BUILTIN_FOODS) register({ ...item, source: 'builtin' })
@@ -350,6 +352,66 @@ export async function findBarcodeLocally(userState, rawCode) {
 function round1(val) {
   const n = Number(val)
   return Number.isFinite(n) ? Math.max(0, Math.round(n * 10) / 10) : 0
+}
+
+function catalogQualityIssue(food, strict = false) {
+  const { kcalPer100: kcal, proteinPer100: protein, fatPer100: fat, carbsPer100: carbs } = food
+  const values = [kcal, protein, fat, carbs]
+  if (values.some((value, i) => typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > (i === 0 ? 950 : 100))) {
+    return 'Укажите все четыре значения КБЖУ на 100 г числами'
+  }
+  if (protein + fat + carbs > 100.5) return 'Сумма БЖУ на 100 г превышает 100 г'
+  const energy = 4 * (protein + carbs) + 9 * fat
+  const minEnergy = 4 * protein + 9 * fat
+  const name = normalizeRuText(food.name)
+  const breadMissingCarbs = carbs === 0 && kcal > 120 && /(?:^| )хлеб белый(?: |$)/.test(name) &&
+    !/(?:безуглевод|кето|низкоуглевод)/.test(name)
+  if (breadMissingCarbs || kcal + 25 < minEnergy * 0.75
+    || (kcal < 10 && energy >= 50)
+    || (strict && Math.abs(kcal - energy) > Math.max(50, Math.max(kcal, energy) * 0.35))) {
+    return 'Калорийность и БЖУ не согласуются. Проверьте значения на 100 г'
+  }
+  return ''
+}
+
+export function validateFoodForPublication(food) {
+  const issue = catalogQualityIssue(food, true)
+  if (issue) throw new Error(issue)
+}
+
+export async function listPendingFoods(query, offset = 0, limit = 24) {
+  const pool = await getPool()
+  const { rows } = await pool.query("SELECT * FROM foods WHERE source = 'pending' AND owner_user_id IS NOT NULL ORDER BY created_at DESC")
+  const term = normalizeRuText(query)
+  const items = rows.map(mapFoodRow).filter((food) =>
+    !term || normalizeRuText(`${food.name} ${food.brand || ''} ${food.barcode || ''}`).includes(term),
+  )
+  const from = Math.max(0, Number(offset) || 0)
+  return { items: items.slice(from, from + limit), total: items.length }
+}
+
+export async function moderateFood(foodId, approve) {
+  const result = await withTransaction(async (client) => {
+    if (approve) await client.query('SELECT pg_advisory_xact_lock(917021)')
+    const { rows: [row] } = await client.query("SELECT * FROM foods WHERE id = $1 AND source = 'pending' AND owner_user_id IS NOT NULL FOR UPDATE", [foodId])
+    if (!row) return false
+    if (approve) {
+      const food = mapFoodRow(row)
+      validateFoodForPublication(food)
+      const { rows: sharedRows } = await client.query('SELECT * FROM foods WHERE owner_user_id IS NULL')
+      const existing = food.barcode
+        ? sharedRows.some((item) => item.barcode && equivalentBarcodes(food.barcode).includes(item.barcode))
+        : sharedRows.some((item) => normalizeRuText(food.name) === normalizeRuText(item.name)
+          && normalizeRuText(food.brand) === normalizeRuText(item.brand))
+      if (existing) throw new Error('В общем каталоге уже есть такой товар. Оставьте карточку личной.')
+      await client.query("UPDATE foods SET source = 'community', owner_user_id = NULL WHERE id = $1", [foodId])
+    } else {
+      await client.query("UPDATE foods SET source = 'custom' WHERE id = $1", [foodId])
+    }
+    return true
+  })
+  if (result && approve) invalidateCatalogCache()
+  return result
 }
 
 export async function contributeFoodToCatalog(input) {
@@ -735,7 +797,11 @@ function buildDetailedPortionNote(ref, aiItem, targetGrams, sourceText) {
 
 async function groundAnalyzedItemWithCatalog(userState, aiItem, hasImage, sourceText = '') {
   if (!aiItem?.name) return null
-  const matched = await matchTextWithFullCatalog(userState, aiItem.name, undefined, true)
+  let matched = await matchTextWithFullCatalog(userState, aiItem.name, undefined, true)
+  const first = matched.items[0]
+  if (hasImage && first?.brand && !normalizeRuText(`${aiItem.name} ${sourceText}`).includes(normalizeRuText(first.brand))) {
+    matched = analyzeTextLocally(aiItem.name, [...BUILTIN_FOODS, ...FOOD_REFERENCES])
+  }
   const catalogNameMatches = (name) =>
     hasImage ? matchesPhotoFoodName(aiItem.name, name) : preservesFoodTraits(aiItem.name, [name])
   if (
@@ -1013,7 +1079,9 @@ export async function lookupBarcodeWithCache(userState, rawCode) {
   const protein = numeric(n.proteins_100g, 100)
   const fat = numeric(n.fat_100g, 100)
   const carbs = numeric(n.carbohydrates_100g, 100)
-  if (!name || [kcal100, protein, fat, carbs].includes(null) || protein + fat + carbs > 100.5) {
+  if (!name || catalogQualityIssue({
+    name, kcalPer100: kcal100, proteinPer100: protein, fatPer100: fat, carbsPer100: carbs,
+  })) {
     return { draft: { name, brand, kcalPer100: kcal100, proteinPer100: protein, fatPer100: fat, carbsPer100: carbs } }
   }
   const proteinPer100 = round1(protein)

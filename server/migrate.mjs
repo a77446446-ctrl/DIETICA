@@ -90,7 +90,7 @@ export function buildCatalogSeedRows() {
   for (const item of FOOD_REFERENCES) push(item, 'reference')
 
   const catPath = resolveCatalogPath()
-  let catalogHashInput = `builtin:${BUILTIN_FOODS.length}|ref:${FOOD_REFERENCES.length}`
+  let catalogHashInput = JSON.stringify(rows)
   if (catPath) {
     const rawText = fs.readFileSync(catPath, 'utf8')
     const parsed = JSON.parse(rawText)
@@ -113,7 +113,7 @@ export function createInitialSettingsPayload() {
       balanceApiUrl: '',
       visionModel: 'gpt-5.4-mini',
       textModel: 'gpt-5.4-mini',
-      autoLog: true,
+      autoLog: false,
       autoLogConfidence: 0.72,
       internalTokenMultiplier: 1,
     },

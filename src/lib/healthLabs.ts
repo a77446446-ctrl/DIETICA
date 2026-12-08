@@ -129,11 +129,12 @@ function groupLevel(values: Array<[number | null, LabSeverityLevel]>, legacy: un
 
 type LabReading = {
   level: LabSeverityLevel
-  direction: 'missing' | 'within' | 'low' | 'high'
+  direction: 'missing' | 'unrated' | 'within' | 'low' | 'high'
   reference: string
 }
 
-function getLabReadings(labs: HealthLabResults, isMale: boolean) {
+function getLabReadings(labs: HealthLabResults, gender: LabProfile['gender']) {
+  const isMale = gender === 'male'
   const enzymeLimit = isMale ? 40 : 35
   const enzymeHigh = isMale ? 55.1 : 49.1
   const enzymeHigher = isMale ? 90 : 80
@@ -145,6 +146,9 @@ function getLabReadings(labs: HealthLabResults, isMale: boolean) {
     options: { lower?: { threshold: number; level: LabSeverityLevel }; includeUpperEndpoint?: boolean } = {},
   ): LabReading => {
     const value = measurement(labs[key])
+    if (!gender && (key === 'altUl' || key === 'astUl' || key === 'hemoglobinGl' || key === 'uricAcidUmol')) {
+      return { reference: '—', direction: value === null ? 'missing' : 'unrated', level: 0 }
+    }
     if (value === null) return { reference, direction: 'missing', level: 0 }
     const { lower, includeUpperEndpoint } = options
     if (lower && value < lower.threshold) return { reference, direction: 'low', level: lower.level }
@@ -180,8 +184,7 @@ function getLabReadings(labs: HealthLabResults, isMale: boolean) {
 export function resolveHealthProfile(profile: LabProfile) {
   const labs = profile.labResults ?? {}
   const enabled = profile.useLabResults !== false
-  const isMale = profile.gender === 'male'
-  const readings = getLabReadings(labs, isMale)
+  const readings = getLabReadings(labs, profile.gender)
   const hasAnyInput = hasLabInput(labs)
   if (!enabled) {
     return {
@@ -214,8 +217,8 @@ export function resolveHealthProfile(profile: LabProfile) {
     [ldl, readings.ldlMmol.level],
     [triglycerides, readings.triglyceridesMmol.level],
   ], labs.cholesterolStatus)
-  const alt = measurement(labs.altUl)
-  const ast = measurement(labs.astUl)
+  const alt = readings.altUl.direction === 'unrated' ? null : measurement(labs.altUl)
+  const ast = readings.astUl.direction === 'unrated' ? null : measurement(labs.astUl)
   const bilirubin = measurement(labs.bilirubinUmol)
   const liverLevel = groupLevel([
     [alt, readings.altUl.direction === 'high' ? readings.altUl.level : 0],

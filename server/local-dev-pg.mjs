@@ -432,6 +432,21 @@ export function createInMemorySqlPool(options = {}) {
       const rows = [...tables.foods.values()].filter((f) => f.owner_user_id === params[0]).reverse()
       return { rows: structuredClone(rows), rowCount: rows.length }
     }
+    if (/SELECT pg_advisory_xact_lock\(917021\)/i.test(sql)) return { rows: [], rowCount: 1 }
+    if (/SELECT \* FROM foods WHERE (?:id = \$1 AND )?source = 'pending' AND owner_user_id IS NOT NULL/i.test(sql)) {
+      const rows = [...tables.foods.values()].filter((f) =>
+        f.source === 'pending' && f.owner_user_id && (!params.length || f.id === params[0]),
+      ).reverse()
+      return { rows: structuredClone(rows), rowCount: rows.length }
+    }
+    if (/UPDATE foods SET source = '(community|custom)'(?:, owner_user_id = NULL)? WHERE id = \$1/i.test(sql)) {
+      const item = tables.foods.get(params[0])
+      if (!item) return { rows: [], rowCount: 0 }
+      item.source = /'community'/.test(sql) ? 'community' : 'custom'
+      if (item.source === 'community') item.owner_user_id = null
+      schedulePersist()
+      return { rows: [], rowCount: 1 }
+    }
     if (/INSERT INTO foods .* ON CONFLICT \(id\) DO UPDATE/i.test(sql)) {
       const stride = 20
       for (let i = 0; i < params.length; i += stride) {
@@ -514,7 +529,7 @@ export function createInMemorySqlPool(options = {}) {
         brand: params[16],
         stores: JSON.parse(params[17]),
         barcode: params[18],
-        source: 'custom',
+        source: params[19] || 'custom',
         nutrition_reference: null,
       })
       schedulePersist()

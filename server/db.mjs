@@ -73,13 +73,13 @@ export function getTodayIso() {
 export function createDefaultProfile(name = 'Мой профиль') {
   return {
     name,
-    gender: 'male',
-    age: 32,
-    heightCm: 178,
-    weightKg: 82,
-    targetWeightKg: 75,
-    activity: 'moderate',
-    goal: 'lose',
+    gender: '',
+    age: 0,
+    heightCm: 0,
+    weightKg: 0,
+    targetWeightKg: 0,
+    activity: 'sedentary',
+    goal: 'maintain',
     pace: 'normal',
     waterGoalMl: 2400,
     mealSchedule: {
@@ -311,9 +311,8 @@ export async function registerWebUser(usernameRaw, password, displayNameRaw) {
   const displayName = String(displayNameRaw || username).trim().slice(0, 80) || 'Мой профиль'
   const { hash, salt } = hashPassword(password)
   const id = `usr_${crypto.randomUUID()}`
-  const today = getTodayIso()
   const profile = createDefaultProfile(displayName)
-  const weightHistory = [{ date: today, weightKg: profile.weightKg }]
+  const weightHistory = []
 
   const pool = await getPool()
   try {
@@ -459,7 +458,7 @@ export async function loadUserState(userId) {
 
 export async function updateUserProfile(userId, body) {
   return withTransaction(async (client) => {
-    const res = await client.query('SELECT profile FROM users WHERE id = $1 FOR UPDATE', [userId])
+    const res = await client.query('SELECT weight_history, profile FROM users WHERE id = $1 FOR UPDATE', [userId])
     if (res.rowCount === 0) throw new Error('Пользователь не найден')
     const current = { ...createDefaultProfile(), ...(res.rows[0].profile || {}) }
     const { labResults, labHistory: _ignored, savedReferenceIds: _ignoredRefs, ...profilePatch } = body
@@ -467,6 +466,15 @@ export async function updateUserProfile(userId, body) {
       profilePatch.useLabResults = Boolean(profilePatch.useLabResults)
     }
     const nextProfile = { ...current, ...profilePatch }
+    for (const [field, min, max] of [
+      ['age', 14, 120], ['heightCm', 100, 250], ['weightKg', 30, 350], ['targetWeightKg', 30, 350],
+    ]) {
+      if (!Object.hasOwn(profilePatch, field)) continue
+      const value = profilePatch[field]
+      if (value !== 0 && (!Number.isFinite(value) || value < min || value > max)) {
+        throw Object.assign(new Error('Проверьте возраст, рост и вес в профиле'), { statusCode: 400 })
+      }
+    }
     if (labResults !== undefined) {
       const sanitized = sanitizeLabResults(labResults)
       if (sanitized.sampleDate && sanitized.sampleDate > new Date(Date.now() + 86400000).toISOString().slice(0, 10)) {
@@ -476,11 +484,18 @@ export async function updateUserProfile(userId, body) {
       }
       Object.assign(nextProfile, updateLabHistory(nextProfile.labHistory || [], sanitized))
     }
-    await client.query('UPDATE users SET profile = $1::jsonb, updated_at = NOW() WHERE id = $2', [
-      JSON.stringify(nextProfile),
-      userId,
-    ])
-    return nextProfile
+    let weightHistory = res.rows[0].weight_history || []
+    if (weightHistory.length === 0 && profilePatch.weightKg > 0) {
+      weightHistory = [{ date: getTodayIso(), weightKg: profilePatch.weightKg }]
+      await client.query('UPDATE users SET weight_history = $1::jsonb, profile = $2::jsonb, updated_at = NOW() WHERE id = $3', [
+        JSON.stringify(weightHistory), JSON.stringify(nextProfile), userId,
+      ])
+    } else {
+      await client.query('UPDATE users SET profile = $1::jsonb, updated_at = NOW() WHERE id = $2', [
+        JSON.stringify(nextProfile), userId,
+      ])
+    }
+    return { profile: nextProfile, weightHistory }
   })
 }
 
@@ -804,7 +819,7 @@ export async function createUserCustomFood(userId, food) {
       id, owner_user_id, name, name_norm, search_norm, category, icon_key,
       kcal_per_100, protein_per_100, fat_per_100, carbs_per_100, fiber_per_100,
       default_grams, portions, synonyms, image_url, brand, stores, barcode, source
-    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb, $15::jsonb, $16, $17, $18::jsonb, $19, 'custom')`,
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb, $15::jsonb, $16, $17, $18::jsonb, $19, $20)`,
     [
       food.id,
       userId,
@@ -825,6 +840,7 @@ export async function createUserCustomFood(userId, food) {
       food.brand || null,
       JSON.stringify(food.stores || []),
       food.barcode || null,
+      food.source === 'pending' ? 'pending' : 'custom',
     ],
   )
   const listRes = await pool.query('SELECT * FROM foods WHERE owner_user_id = $1 ORDER BY created_at DESC', [userId])

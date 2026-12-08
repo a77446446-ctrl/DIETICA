@@ -45,7 +45,7 @@ export interface FoodItem {
   brand?: string
   stores?: string[]
   barcode?: string
-  source?: 'builtin' | 'catalog' | 'barcode' | 'community' | 'ai' | 'custom' | 'reference'
+  source?: 'builtin' | 'catalog' | 'barcode' | 'community' | 'ai' | 'custom' | 'reference' | 'pending'
   nutritionReference?: NutritionReference
 }
 
@@ -130,7 +130,7 @@ export type LabHistoryEntry = HealthLabResults & { sampleDate: string }
 
 export interface UserProfile {
   name: string
-  gender: 'male' | 'female'
+  gender: '' | 'male' | 'female'
   age: number
   heightCm: number
   weightKg: number
@@ -249,6 +249,7 @@ export interface FoodAlternativeOption {
 }
 
 export interface AnalyzedFoodDraft {
+  catalogExact?: boolean
   foodId?: string
   name: string
   category: string

@@ -129,8 +129,9 @@ export const DiaryView: React.FC<DiaryViewProps> = ({
   const dayEntries = diary.filter((e) => e.date === selectedDate)
   const yesterday = shiftIsoDate(selectedDate, -1)
   const totals = summarizeEntries(dayEntries)
-  const effectiveGoal = targets.kcal + Math.round((stepsData.burnedKcal || 0) * 0.5)
-  const remainingKcal = effectiveGoal - totals.kcal
+  const hasGoal = targets.kcal > 0
+  const effectiveGoal = hasGoal ? targets.kcal + Math.round((stepsData.burnedKcal || 0) * 0.5) : 0
+  const remainingKcal = hasGoal ? effectiveGoal - totals.kcal : 0
   const overKcal = Math.max(0, -remainingKcal)
   const isOver = overKcal > 0
   const kcalPercent = Math.round((totals.kcal / Math.max(1, effectiveGoal)) * 100)
@@ -147,7 +148,7 @@ export const DiaryView: React.FC<DiaryViewProps> = ({
   // Параметры кольца хронометра (r = 82)
   const ringRadius = 82
   const ringCircumference = 2 * Math.PI * ringRadius
-  const ringRatio = Math.min(1, totals.kcal / Math.max(1, effectiveGoal))
+  const ringRatio = hasGoal ? Math.min(1, totals.kcal / effectiveGoal) : 0
   const ringDashOffset = ringCircumference * (1 - ringRatio)
 
   // Пропорция полосы макронутриентов
@@ -290,7 +291,7 @@ export const DiaryView: React.FC<DiaryViewProps> = ({
                     color: isCriticalOver ? 'var(--c-danger)' : isOver ? 'var(--c-warn)' : undefined,
                   }}
                 >
-                  {isCriticalOver ? 'Перерасход' : isOver ? 'Чуть выше' : 'Осталось'}
+                  {!hasGoal ? 'Съедено' : isCriticalOver ? 'Перерасход' : isOver ? 'Чуть выше' : 'Осталось'}
                 </span>
                 <span
                   className="chrono-value mono"
@@ -298,7 +299,7 @@ export const DiaryView: React.FC<DiaryViewProps> = ({
                     color: isCriticalOver ? 'var(--c-danger)' : isOver ? 'var(--c-warn)' : undefined,
                   }}
                 >
-                  {Math.abs(remainingKcal).toLocaleString('ru-RU')}
+                  {(hasGoal ? Math.abs(remainingKcal) : totals.kcal).toLocaleString('ru-RU')}
                 </span>
                 <span className="chrono-unit">ккал</span>
               </div>
@@ -306,7 +307,7 @@ export const DiaryView: React.FC<DiaryViewProps> = ({
 
             {/* Метрики и БЖУ спектр */}
             <div className="hero-metrics">
-              <div className="pillars">
+              {hasGoal ? <div className="pillars">
                 <div className="pillar">
                   <div className="pillar-label">Съедено</div>
                   <div className="pillar-val mono">{totals.kcal.toLocaleString('ru-RU')}</div>
@@ -318,7 +319,7 @@ export const DiaryView: React.FC<DiaryViewProps> = ({
                   </div>
                   <div className="pillar-val mono">{effectiveGoal.toLocaleString('ru-RU')}</div>
                 </div>
-                <div className="pillar">
+                <div className="pillar hero-goal-percent">
                   <div className="pillar-label">Выполнено</div>
                   <div
                     className="pillar-val mono"
@@ -329,16 +330,16 @@ export const DiaryView: React.FC<DiaryViewProps> = ({
                     {kcalPercent}%
                   </div>
                 </div>
-              </div>
+              </div> : <button type="button" className="chip hero-set-goal" onClick={onGoToSettings}>Указать дневную цель</button>}
 
               {/* Единый спектр Б/Ж/У */}
-              <div>
+              {totals.kcal > 0 && <div>
                 <div className="spectrum-bar">
                   <div className="spectrum-seg" style={{ background: 'var(--c-protein)', width: `${specP}%` }} />
                   <div className="spectrum-seg" style={{ background: 'var(--c-fat)', width: `${specF}%` }} />
                   <div className="spectrum-seg" style={{ background: 'var(--c-carb)', width: `${specC}%` }} />
                 </div>
-              </div>
+              </div>}
 
               {/* 3 точные дорожки Б / Ж / У */}
               <div className="macro-tracks">
@@ -349,7 +350,7 @@ export const DiaryView: React.FC<DiaryViewProps> = ({
             </div>
           </div>
 
-          <div className="diary-review space-y-3">
+          {hasGoal && <div className="diary-review space-y-3">
             <LabNutritionFocus focus={mealLimits} />
             {labTip && <LabAdvice advice={{ title: labTip.title, tone: labTip.tone === 'danger' ? 'danger' : 'warn', reasons: [labTip.detail] }} />}
             {fiberTip && (
@@ -368,7 +369,7 @@ export const DiaryView: React.FC<DiaryViewProps> = ({
                 </button>
               )}
             </div>
-          </div>
+          </div>}
         </section>
 
         {/* Хронология питания */}
@@ -1200,10 +1201,10 @@ const MacroTrack: React.FC<{
           className="mono whitespace-nowrap"
           style={{ fontSize: 12, color: isCriticalOver ? 'var(--c-danger)' : isWarnOver ? 'var(--c-warn)' : undefined }}
         >
-          <strong>{fmtHead(value)}</strong>/{fmtHead(target)}г
+          <strong>{fmtHead(value)}</strong>{target > 0 ? `/${fmtHead(target)} г` : ' г'}
         </span>
       </div>
-      <div className="macro-bar-bg">
+      {target > 0 && <><div className="macro-bar-bg">
         <div
           className={`macro-bar-fill ${isCriticalOver ? 'alarm-macro' : isWarnOver ? 'warn-macro' : ''}`}
           style={{ background: activeColor, width: `${pct}%` }}
@@ -1220,7 +1221,7 @@ const MacroTrack: React.FC<{
             : rem > 0
               ? `Ещё ${fmtDiff(rem)}\u00A0г`
               : 'В норме'}
-      </div>
+      </div></>}
     </div>
   )
 }

@@ -2,8 +2,9 @@ import { filterMealIdeas, resolveHealthProfile } from '../src/lib/healthLabs.ts'
 import { fitsMealBudget, getMealBudget, summarizeEntries } from '../src/lib/nutrition.ts'
 
 const COMPLETION_TIMEOUT_MS = 95000
-const FIRST_ATTEMPT_MS = 58000
-const VISION_FALLBACK_RESERVE_MS = 20000
+const FIRST_ATTEMPT_MS = 32000
+const VISION_TIMEOUT_MS = 65000
+const VISION_FALLBACK_RESERVE_MS = 15000
 
 const PREFERRED_VISION_MODELS = [
   'gpt-5.4-mini',
@@ -815,7 +816,7 @@ export async function callPositionChatCompletion({
       ...preferredList.filter((m) => availableModels.length === 0 || availableModels.includes(m)),
       ...dynamicExtras,
     ]),
-  ).slice(0, 4)
+  ).slice(0, kind === 'vision' ? 3 : 4)
   const runCandidate = async (candidateModel, signal) => {
     const completion = await singleChatRequest({ baseUrl, apiKey, model: candidateModel, signal, messages })
     return parse ? { ...completion, parsed: parse(completion.text) } : completion
@@ -825,7 +826,7 @@ export async function callPositionChatCompletion({
     async () => {
       let lastError = null
       let retriedRateLimit = false
-      const deadline = Date.now() + COMPLETION_TIMEOUT_MS
+      const deadline = Date.now() + (kind === 'vision' ? VISION_TIMEOUT_MS : COMPLETION_TIMEOUT_MS)
       for (const [attempt, candidateModel] of fallbackCandidates.entries()) {
         const remaining = deadline - Date.now()
         if (remaining <= 0) break
@@ -846,10 +847,11 @@ export async function callPositionChatCompletion({
               statusCode: 504,
               isTimeout: true,
               latencyMs: err.latencyMs ?? Date.now() - startedAt,
+              model: candidateModel,
             })
             continue
           }
-          lastError = err
+          lastError = Object.assign(err, { model: candidateModel })
           if (err.statusCode === 429) {
             err.isRateLimit = true
             if (!retriedRateLimit && deadline - Date.now() > 5000) {
@@ -970,7 +972,8 @@ export async function analyzeFoodWithPositionApi(db, payload, catalogHints = [],
 Если пользователь исправляет одну позицию из предыдущего результата, верни весь обновлённый список и сохрани остальные позиции.
 Укажи needsClarification=true, если компонент совсем не распознан или состав неоднозначен.${currentItemsBlock}${hintsBlock}${photoInstructions}`
 
-  const messages = [{ role: 'system', content: systemPrompt }]
+  const photoPrompt = `Ты разбираешь фото еды для дневника «Диетика». Верни только JSON с полями mealType ("${fallbackMeal}"), needsClarification, confidence (0–1) и items. Для каждой позиции укажи name по-русски, grams (число или null), confidence (0–1), короткий portionNote и photoEstimate. Для неуверенной позиции укажи needsIdentification и location. Бренд указывай только с читаемой этикетки или из подписи. Если еды нет, верни пустой items и needsClarification=true. Сохраняй остальные позиции при уточнении одной из них.${currentItemsBlock}${hintsBlock}${photoInstructions}`
+  const messages = [{ role: 'system', content: hasImage ? photoPrompt : systemPrompt }]
 
   let historyImageIncluded = hasImage
   if (Array.isArray(history)) {

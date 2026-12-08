@@ -10,7 +10,6 @@ import { LabAdvice } from './LabAdvice'
 
 interface FoodDatabaseViewProps {
   allFoods: FoodItem[]
-  personalMode?: boolean
   catalogTotal?: number
   communityCount?: number
   favoriteFoodIds: string[]
@@ -76,7 +75,6 @@ function getMacroSpectrum(protein: number, fat: number, carbs: number) {
 
 export const FoodDatabaseView: React.FC<FoodDatabaseViewProps> = ({
   allFoods,
-  personalMode,
   catalogTotal,
   communityCount,
   favoriteFoodIds,
@@ -95,6 +93,7 @@ export const FoodDatabaseView: React.FC<FoodDatabaseViewProps> = ({
   const [category, setCategory] = useState('Все')
   const [storeFilter, setStoreFilter] = useState('Все')
   const [openFilterDrawer, setOpenFilterDrawer] = useState<'stores' | 'categories' | null>(null)
+  const [showMobileFilters, setShowMobileFilters] = useState(false)
   const [tab, setTab] = useState<DbTab>('all')
   const [sortBy, setSortBy] = useState<SortMode>('default')
   const [viewMode, setViewMode] = useState<ViewMode>(() => {
@@ -125,7 +124,9 @@ export const FoodDatabaseView: React.FC<FoodDatabaseViewProps> = ({
   const [newBrand, setNewBrand] = useState('')
   const [newStore, setNewStore] = useState('')
   const [newBarcode, setNewBarcode] = useState('')
-  const [shareToCatalog, setShareToCatalog] = useState(!personalMode)
+  const [shareToCatalog, setShareToCatalog] = useState(false)
+  const [savingNewFood, setSavingNewFood] = useState(false)
+  const [newFoodError, setNewFoodError] = useState('')
   const [newIcon, setNewIcon] = useState<IconKey>('dish')
   const [newKcal, setNewKcal] = useState('150')
   const [newProt, setNewProt] = useState('10')
@@ -354,30 +355,44 @@ export const FoodDatabaseView: React.FC<FoodDatabaseViewProps> = ({
 
   const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!newName.trim()) return
+    if (!newName.trim() || savingNewFood) return
     const storesList = newStore
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean)
-    await onCreateCustomFood({
-      name: newName.trim(),
-      category: newCategory,
-      brand: newBrand.trim() || undefined,
-      stores: storesList.length ? storesList : undefined,
-      barcode: newBarcode.replace(/\D/g, '') || undefined,
-      shareToCatalog,
-      iconKey: newIcon,
-      kcalPer100: Number(newKcal || 0),
-      proteinPer100: Number(newProt || 0),
-      fatPer100: Number(newFat || 0),
-      carbsPer100: Number(newCarbs || 0),
-      fiberPer100: 0,
-      defaultGrams: Math.max(1, Number(newDefaultGrams || 100)),
-    })
+    if (shareToCatalog && [newKcal, newProt, newFat, newCarbs].some((value) => !value.trim())) {
+      setNewFoodError('Укажите все значения КБЖУ на 100 г. Для нулевого значения введите 0.')
+      return
+    }
+    setSavingNewFood(true)
+    setNewFoodError('')
+    try {
+      await onCreateCustomFood({
+        name: newName.trim(),
+        category: newCategory,
+        brand: newBrand.trim() || undefined,
+        stores: storesList.length ? storesList : undefined,
+        barcode: newBarcode.replace(/\D/g, '') || undefined,
+        shareToCatalog,
+        iconKey: newIcon,
+        kcalPer100: Number(newKcal || 0),
+        proteinPer100: Number(newProt || 0),
+        fatPer100: Number(newFat || 0),
+        carbsPer100: Number(newCarbs || 0),
+        fiberPer100: 0,
+        defaultGrams: Math.max(1, Number(newDefaultGrams || 100)),
+      })
+    } catch (error) {
+      setNewFoodError(error instanceof Error ? error.message : 'Не удалось сохранить продукт')
+      return
+    } finally {
+      setSavingNewFood(false)
+    }
     setNewName('')
     setNewBrand('')
     setNewStore('')
     setNewBarcode('')
+    setShareToCatalog(false)
     setShowNewForm(false)
     setTab('custom')
     setCategory('Все')
@@ -814,8 +829,8 @@ export const FoodDatabaseView: React.FC<FoodDatabaseViewProps> = ({
   return (
     <div className="space-y-5">
       {/* Панель поиска и фильтров */}
-      <section className="bio-card glass space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+      <section className={`bio-card glass db-search-panel ${showMobileFilters ? 'db-filters-open' : ''}`}>
+        <div className="db-search-heading flex flex-wrap items-center justify-between gap-3">
           <div className="section-leading gap-2.5">
             <KaloriumIcon name="baza-produktov" className="w-6 h-6" />
             <div>
@@ -854,7 +869,7 @@ export const FoodDatabaseView: React.FC<FoodDatabaseViewProps> = ({
         </div>
 
         {/* Строка поиска */}
-        <div className="glass flex items-center gap-2.5 px-4 py-3 rounded-2xl">
+        <div className="db-search-field glass flex items-center gap-2.5 px-4 py-3 rounded-2xl">
           <KaloriumIcon name="poisk" className="w-[18px] h-[18px]" />
           <input
             type="text"
@@ -865,7 +880,8 @@ export const FoodDatabaseView: React.FC<FoodDatabaseViewProps> = ({
               setSearch(e.target.value)
               setVisibleLimit(DEFAULT_PAGE_SIZE)
             }}
-            placeholder="Поиск по базе: яблоко Пятёрочка, творог ВкусВилл, молоко, борщ, штрихкод..."
+            aria-label="Поиск по базе продуктов"
+            placeholder="Название, бренд или штрихкод"
             className="omni-input text-sm"
           />
           {search && (
@@ -880,9 +896,10 @@ export const FoodDatabaseView: React.FC<FoodDatabaseViewProps> = ({
         </div>
 
         {/* Вкладки — ровной горизонтальной строкой */}
+        <div className="db-quick-tabs">
         <div className="db-tabs-scroll" role="tablist" aria-label="Разделы базы">
           {[
-            { id: 'all', label: `Все (${totalDatabaseCount.toLocaleString('ru-RU')})` },
+            { id: 'all', label: 'Все' },
             { id: 'stores', label: 'С магазинами' },
             { id: 'community', label: `Пополненные (${totalCommunityCount})` },
             { id: 'favorites', label: `Избранное (${favoriteFoodIds.length})` },
@@ -898,11 +915,21 @@ export const FoodDatabaseView: React.FC<FoodDatabaseViewProps> = ({
                 setTab(item.id as DbTab)
                 setVisibleLimit(DEFAULT_PAGE_SIZE)
               }}
-              className={`chip shrink-0 ${tab === item.id ? 'active' : ''}`}
+              className={`chip shrink-0 ${tab === item.id ? 'active' : ''} ${['all', 'favorites', 'recent'].includes(item.id) ? '' : 'db-extra-tab'}`}
             >
               {item.label}
             </button>
           ))}
+        </div>
+
+        <button type="button" className="db-mobile-filter-toggle chip" aria-expanded={showMobileFilters}
+          onClick={() => {
+            if (showMobileFilters) setOpenFilterDrawer(null)
+            setShowMobileFilters(!showMobileFilters)
+          }}>
+          <KaloriumIcon name="parametry" className="w-4 h-4" />
+          Фильтры{(category !== 'Все' || storeFilter !== 'Все' || sortBy !== 'default' || ['stores', 'community', 'custom'].includes(tab)) ? ' •' : ''}
+        </button>
         </div>
 
         {/* Компактная строка фильтров: Магазины, Категории, Сортировка, Вид (только ПК) */}
@@ -1208,13 +1235,14 @@ export const FoodDatabaseView: React.FC<FoodDatabaseViewProps> = ({
                 onChange={(e) => setShareToCatalog(e.target.checked)}
                 className="accent-[var(--accent-1)] w-4 h-4 rounded"
               />
-              <span>Добавить также в общую базу для всех пользователей</span>
+              <span>Предложить для общего каталога после проверки</span>
             </label>
-            <button type="submit" className="pill-btn accent flex-none px-5 py-2.5 ml-auto">
+            <button type="submit" disabled={savingNewFood} className="pill-btn accent flex-none px-5 py-2.5 ml-auto">
               <KaloriumIcon name="sohranit" className="w-4 h-4" variant="on-accent" />
-              Сохранить в базу
+              {savingNewFood ? 'Сохраняем…' : 'Сохранить в личную базу'}
             </button>
           </div>
+          {newFoodError && <p role="alert" className="text-sm text-[var(--c-danger)]">{newFoodError}</p>}
         </form>
       )}
 

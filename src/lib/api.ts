@@ -117,7 +117,7 @@ export const api = {
   },
 
   updateProfile: (profile: Partial<UserProfile>) =>
-    request<{ profile: UserProfile }>('/api/profile', {
+    request<Pick<AppState, 'profile' | 'weightHistory'>>('/api/profile', {
       method: 'PUT',
       body: JSON.stringify(profile),
     }),
@@ -195,7 +195,7 @@ export const api = {
     }),
 
   contributeFood: (food: Partial<FoodItem> & { name: string }) =>
-    request<{ item: FoodItem; added: boolean; catalogTotal?: number; communityCount?: number }>(
+    request<{ item: FoodItem; customFoods: FoodItem[]; catalogTotal?: number; communityCount?: number }>(
       '/api/foods/contribute',
       {
         method: 'POST',
@@ -210,7 +210,7 @@ export const api = {
     }),
 
   createCustomFood: (food: Partial<FoodItem> & { shareToCatalog?: boolean }) =>
-    request<{ food: FoodItem; customFoods: FoodItem[]; contributed?: boolean; catalogTotal?: number; communityCount?: number }>('/api/custom-foods', {
+    request<{ food: FoodItem; customFoods: FoodItem[]; submitted?: boolean; catalogTotal?: number; communityCount?: number }>('/api/custom-foods', {
       method: 'POST',
       body: JSON.stringify(food),
     }),
@@ -329,6 +329,12 @@ export const api = {
   // Admin
   getAdminCatalog: (q: string, source: string, offset: number, signal?: AbortSignal) =>
     request<FoodCatalogSearchResponse>(`/api/admin/catalog?${new URLSearchParams({ q, source, offset: String(offset) })}`, { signal }),
+
+  reviewCatalogFood: (id: string, approve: boolean) =>
+    request<{ ok: boolean }>('/api/admin/catalog/review', {
+      method: 'POST',
+      body: JSON.stringify({ id, approve }),
+    }),
   getAdminMax: (signal?: AbortSignal) => request<MaxSettings>('/api/admin/max', { signal }),
   updateAdminMax: (token: string) => request<MaxSettings>('/api/admin/max', {
     method: 'PUT', body: JSON.stringify({ token }),

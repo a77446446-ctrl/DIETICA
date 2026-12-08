@@ -42,7 +42,7 @@ interface AiAssistantModalProps {
     replaceIds?: string[],
   ) => Promise<DiaryEntry[]>
   onDeleteItems: (ids: string[]) => Promise<void>
-  onCatalogUpdated?: (catalogTotal?: number, communityCount?: number) => void
+  onCatalogUpdated?: (catalogTotal?: number, communityCount?: number, customFoods?: FoodItem[]) => void
   onNotify?: (msg: string) => void
 }
 
@@ -293,6 +293,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
   const [soundActive, setSoundActive] = useState(false)
   const [hasLiveMeter, setHasLiveMeter] = useState(false)
   const [loading, setLoading] = useState(false)
+  const [editingAfterResult, setEditingAfterResult] = useState(false)
   const [transcribingVoice, setTranscribingVoice] = useState(false)
   const [clarifying, setClarifying] = useState(false)
   const [errorMsg, setErrorMsg] = useState('')
@@ -1385,7 +1386,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
           if (response.allSegmentsMatched) {
             response.clarificationQuestion = 'Распознавание фото недоступно. Проверьте блюда и порции, подобранные по подписи.'
           }
-        } else if (queryText && aiStatus.configured && !opts.catalogOnly && !response.allSegmentsMatched) {
+        } else if (queryText && aiStatus.configured && !opts.catalogOnly && !response.allSegmentsMatched && response.items.length === 0) {
           try {
             const aiResponse = await requestAssistantAnalysis()
             if (startedBackgroundJob) return
@@ -1589,7 +1590,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
         defaultGrams: grams,
         source: 'barcode',
       })
-      onCatalogUpdated?.(contrib.catalogTotal, contrib.communityCount)
+      onCatalogUpdated?.(contrib.catalogTotal, contrib.communityCount, contrib.customFoods)
       const item = contrib.item
       setBarcodeMissingCode('')
       setBarcodeProduct({
@@ -1607,9 +1608,8 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
         carbsPer100: item.carbsPer100,
         fiberPer100: item.fiberPer100,
         grams,
-        savedToCatalog: true,
       })
-      onNotify?.('Товар добавлен в общую базу по штрихкоду')
+      onNotify?.('Товар сохранён у вас и отправлен на проверку')
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Не удалось сохранить товар в базу')
     } finally {
@@ -1953,6 +1953,12 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
   })
   const isRefiningLoading = loading && clarifying && Boolean(result)
   const showRefiningResult = Boolean(result && (!loading || clarifying))
+  const hasDraftResult = !isBarcode && showRefiningResult && draftItems.length > 0
+  const showInput = !hasDraftResult || editingAfterResult
+  useEffect(() => {
+    setEditingAfterResult(false)
+    if (hasDraftResult && !clarifying) bodyRef.current?.scrollTo(0, 0)
+  }, [hasDraftResult, mode, clarifying])
   const needsPortionReview = draftItems.some(
     (it) =>
       it.portionNeedsReview ||
@@ -1990,7 +1996,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
   if (!open) return null
 
   return (
-      <dialog ref={dialogRef} className="modal-sheet assistant-sheet no-print" aria-labelledby="assistant-title"
+      <dialog ref={dialogRef} className={`modal-sheet assistant-sheet no-print ${textOnly ? 'assistant-text-only' : ''}`} aria-labelledby="assistant-title"
         onCancel={(event) => event.preventDefault()}>
         {/* Шапка */}
         <div
@@ -2002,7 +2008,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
             </div>
             <div>
               <h3 id="assistant-title" className="text-[15px] font-bold text-[var(--text-primary)] leading-tight">{textOnly ? 'Добавить еду текстом' : 'Умное добавление еды'}</h3>
-              {!textOnly && <p className="text-[11px] text-[var(--text-muted)]">
+              {!textOnly && <p className="assistant-subtitle text-[11px] text-[var(--text-muted)]">
                 {aiStatus.configured
                   ? 'Ассистент «Диетика» · фото, живой голос и автоподбор КБЖУ'
                   : 'Поиск по локальной базе · голос и текст'}
@@ -2017,7 +2023,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
 
         {/* Тело модалки */}
         <div ref={bodyRef} className="assistant-body" inert={saving}>
-          {!textOnly && <div className={`assistant-controls ${loading ? 'assistant-locked' : ''}`} role="group" aria-label="Настройки записи" inert={loading}>
+          {!textOnly && showInput && <div className={`assistant-controls ${loading ? 'assistant-locked' : ''}`} role="group" aria-label="Настройки записи" inert={loading}>
             <div className="assistant-modes" role="group" aria-label="Способ добавления">
               <button
                 type="button"
@@ -2048,45 +2054,21 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
               </button>
             </div>
 
-            <label className="assistant-autolog">
+            {mode === 'voice' && <label className="assistant-autolog">
               <span className="switch">
                 <input type="checkbox" checked={autoLog} onChange={(e) => setAutoLog(e.target.checked)} />
                 <span className="switch-track">
                   <span className="switch-thumb" />
                 </span>
               </span>
-              <span>Автозапись</span>
-            </label>
-            <button
-              type="button"
-                disabled={isBarcode && barcodeSaved}
-                onClick={() => {
-                  setMealChoice('auto')
-                  changeChosenMeal(autoNowMeal)
-                }}
-              aria-pressed={mealChoice === 'auto'}
-              className={`chip assistant-auto-meal ${mealChoice === 'auto' ? 'active' : ''}`}
-            >
-              Авто по времени ({MEAL_LABELS[autoNowMeal]})
-            </button>
-            <div className="assistant-meals" role="group" aria-label="Куда записать">
-              {(['breakfast', 'lunch', 'dinner', 'snack'] as MealType[]).map((m) => (
-                <button
-                  key={m}
-                  type="button"
-                  disabled={isBarcode && barcodeSaved}
-                  onClick={() => {
-                    setMealChoice(m)
-                    changeChosenMeal(m)
-                  }}
-                  className={`chip ${mealChoice === m ? 'active' : ''}`}
-                  aria-pressed={mealChoice === m}
-                >
-                  {MEAL_LABELS[m]}
-                </button>
-              ))}
-            </div>
+              <span>Автозапись одной точной позиции</span>
+            </label>}
           </div>}
+
+          {hasDraftResult && !loading && <button type="button" className="assistant-clarify-trigger justify-self-start"
+            aria-expanded={editingAfterResult} onClick={() => setEditingAfterResult((value) => !value)}>
+            {editingAfterResult ? 'Свернуть ввод' : isPhoto ? 'Изменить фото или подпись' : 'Изменить запрос'}
+          </button>}
 
           {otherDraftMode && (
             <button
@@ -2100,7 +2082,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
           )}
 
           {/* РЕЖИМ КАМЕРА / ФОТО */}
-          {mode === 'camera' && (
+          {mode === 'camera' && showInput && (
             <div className={`space-y-3 ${loading ? 'assistant-locked' : ''}`} inert={loading}>
               {!aiStatus.configured ? (
                 <>
@@ -2237,7 +2219,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
           )}
 
           {/* РЕЖИМ ГОЛОС И ТЕКСТ С ЖИВОЙ ЗВУКОВОЙ ВОЛНОЙ */}
-          {(mode === 'voice' || mode === 'text') && (
+          {(mode === 'voice' || mode === 'text') && showInput && (
             <div className={`space-y-3 ${loading ? 'assistant-locked' : ''}`} inert={loading}>
               {!textOnly && <div
                 className="assistant-voice-stage text-center rounded-2xl border transition-colors"
@@ -2573,7 +2555,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                       disabled={savingMissingBarcode}
                       className="pill-btn accent flex-none px-4 text-xs"
                     >
-                      {savingMissingBarcode ? 'Сохраняем…' : 'Сохранить в общую базу'}
+                      {savingMissingBarcode ? 'Сохраняем…' : 'Сохранить и отправить на проверку'}
                     </button>
                   </div>
                   </fieldset>
@@ -2623,18 +2605,6 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                       className="bio-input mono assistant-grams"
                     />
                     <span className="text-xs text-[var(--text-secondary)]">г</span>
-                    <select
-                      disabled={savingBarcode || barcodeSaved}
-                      aria-label="Приём пищи для товара по штрихкоду"
-                      value={chosenMeal}
-                      onChange={(e) => changeChosenMeal(e.target.value as MealType)}
-                      className="bio-select w-auto py-2"
-                    >
-                      <option value="breakfast">Завтрак</option>
-                      <option value="lunch">Обед</option>
-                      <option value="dinner">Ужин</option>
-                      <option value="snack">Перекус</option>
-                    </select>
                   </div>
                 </div>
               )}
@@ -2746,17 +2716,9 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                         <span className="assistant-updating-pill">Обновляем…</span>
                       )}
                     </div>
-                    <select
-                      aria-label="Приём пищи для распознанных продуктов"
-                      value={chosenMeal}
-                      onChange={(e) => changeChosenMeal(e.target.value as MealType)}
-                      className="bio-select w-auto py-1 px-2.5 text-xs"
-                    >
-                      <option value="breakfast">Завтрак</option>
-                      <option value="lunch">Обед</option>
-                      <option value="dinner">Ужин</option>
-                      <option value="snack">Перекус</option>
-                    </select>
+                    <span className="assistant-portion-total mono">
+                      {draftItems.reduce((sum, item) => sum + item.grams, 0)} г · {draftItems.reduce((sum, item) => sum + item.kcal, 0)} ккал
+                    </span>
                   </div>
 
                   {draftItems.map((item, idx) => (
@@ -2776,7 +2738,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                             )}
                             <div className="text-[11px] text-[var(--text-muted)] mt-1 flex flex-wrap items-center gap-1.5">
                               <span>
-                                На 100 г: <strong className="mono text-[var(--text-secondary)]">{item.kcalPer100} ккал</strong>
+                                {item.estimateSource ? 'На 100 г' : item.nutritionReference ? 'Справочник · на 100 г' : 'Каталог · на 100 г'} · <strong className="mono text-[var(--text-secondary)]">{item.kcalPer100} ккал</strong>
                               </span>
                               {item.stores && item.stores.length > 0 && (
                                 <span className="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-[var(--accent-soft)] text-[var(--accent-ink)] border border-[var(--accent-border)]">
@@ -2977,6 +2939,15 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
           <div className="assistant-diary-actions" aria-busy={saving}>
             {saveError && <p className="assistant-save-error" role="alert">{saveError}</p>}
             <div className="assistant-diary-actions-row">
+              {!recorded && <select aria-label="Приём пищи" className="bio-select assistant-meal-select"
+                disabled={saving || loading} value={chosenMeal}
+                onChange={(event) => {
+                  const meal = event.target.value as MealType
+                  setMealChoice(meal)
+                  changeChosenMeal(meal)
+                }}>
+                {Object.entries(MEAL_LABELS).map(([meal, label]) => <option key={meal} value={meal}>{label}</option>)}
+              </select>}
               {recorded && (
                 <span role="status" className="assistant-saved">
                   <KaloriumIcon name="podtverzhdeno" className="w-4 h-4 shrink-0" />

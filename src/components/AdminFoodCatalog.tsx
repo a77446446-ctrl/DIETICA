@@ -7,6 +7,7 @@ const pageSize = 24
 const sources = {
   builtin: 'Встроенные', catalog: 'Импортированные', community: 'Сообщество',
   barcode: 'Штрихкоды', reference: 'Справочники', custom: 'Добавленные вручную', ai: 'Ранее добавленные ассистентом',
+  pending: 'На проверке',
 }
 
 export function AdminFoodCatalog() {
@@ -16,6 +17,9 @@ export function AdminFoodCatalog() {
   const [data, setData] = useState<FoodCatalogSearchResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [reviewError, setReviewError] = useState('')
+  const [reviewing, setReviewing] = useState(false)
+  const [revision, setRevision] = useState(0)
 
   useEffect(() => {
     const request = new AbortController()
@@ -35,7 +39,20 @@ export function AdminFoodCatalog() {
       }
     }, 180)
     return () => { window.clearTimeout(timer); request.abort() }
-  }, [query, source, page])
+  }, [query, source, page, revision])
+
+  const review = async (id: string, approve: boolean) => {
+    setReviewing(true)
+    setReviewError('')
+    try {
+      await api.reviewCatalogFood(id, approve)
+      setRevision((value) => value + 1)
+    } catch (reason) {
+      setReviewError(reason instanceof Error ? reason.message : 'Не удалось сохранить решение')
+    } finally {
+      setReviewing(false)
+    }
+  }
 
   const pageCount = Math.max(1, Math.ceil((data?.total || 0) / pageSize))
   const results = data?.items || []
@@ -63,6 +80,7 @@ export function AdminFoodCatalog() {
           {Object.entries(sources).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
         </select>
       </div>
+      {reviewError && <p role="alert" className="text-sm text-[var(--c-danger)]">{reviewError}</p>}
       {error ? <p role="alert" className="text-sm text-[var(--c-danger)]">{error}</p>
         : loading ? <p role="status" className="text-sm text-[var(--text-secondary)]">Загружаем каталог…</p>
         : results.length ? (
@@ -75,7 +93,14 @@ export function AdminFoodCatalog() {
                 <div className="text-xs text-[var(--text-secondary)]">
                   {food.category}{food.source && sources[food.source] ? ` · ${sources[food.source]}` : ''}
                 </div>
+                {food.source === 'pending' && <div className="text-xs text-[var(--text-secondary)]">
+                  {[food.brand, food.barcode].filter(Boolean).join(' · ')}
+                </div>}
               </div>
+              {food.source === 'pending' && <div className="flex flex-wrap gap-2">
+                <button type="button" className="pill-btn accent" disabled={reviewing} onClick={() => void review(food.id, true)}>Опубликовать</button>
+                <button type="button" className="pill-btn" disabled={reviewing} onClick={() => void review(food.id, false)}>Оставить личной</button>
+              </div>}
               <div className="admin-food-nutrients">
                 <span className="mono">{food.kcalPer100} ккал / 100 г</span>
                 <span className="text-[var(--text-secondary)]">Б {food.proteinPer100} · Ж {food.fatPer100} · У {food.carbsPer100}</span>

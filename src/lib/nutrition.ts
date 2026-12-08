@@ -95,10 +95,19 @@ export function guessMealByHour(hour = new Date().getHours(), schedule?: MealSch
   return guessMealBySchedule(schedule, dt)
 }
 
-export function calculateDailyTargets(profile: UserProfile): DailyTargets {
-  const weight = Math.max(30, Number(profile.weightKg || 75))
-  const height = Math.max(120, Number(profile.heightCm || 170))
-  const age = Math.max(14, Number(profile.age || 30))
+export function calculateDailyTargets(profile?: UserProfile): DailyTargets {
+  const waterMl = Number(profile?.waterGoalMl) || 0
+  const hasMeasurements = profile && profile.weightKg >= 30 && profile.heightCm >= 100 &&
+    profile.age >= 14 && (profile.gender === 'male' || profile.gender === 'female')
+  if (!hasMeasurements) {
+    const manual = profile?.manualTargets
+    return {
+      kcal: manual?.kcal || 0, protein: manual?.protein || 0, fat: manual?.fat || 0,
+      carbs: manual?.carbs || 0, fiber: manual?.kcal ? Math.round(manual.kcal * 0.014) : 0,
+      waterMl, bmr: 0, tdee: 0,
+    }
+  }
+  const { weightKg: weight, heightCm: height, age } = profile
 
   const bmr = Math.round(
     10 * weight + 6.25 * height - 5 * age + (profile.gender === 'male' ? 5 : -161),
@@ -129,7 +138,6 @@ export function calculateDailyTargets(profile: UserProfile): DailyTargets {
     carbs = Math.round(profile.manualTargets.carbs)
   }
 
-  const waterMl = Math.max(1200, Number(profile.waterGoalMl || Math.round(weight * 30)))
   let fiber = Math.round((kcal / 1000) * 14)
   const nutritionFocus: NonNullable<DailyTargets['nutritionFocus']> = {}
   if (age >= 18) {
@@ -587,7 +595,33 @@ export function preservesFoodTraits(text: string, names: string[]) {
     && !(mentionsAddedOil(text) && names.some((name) => /без масла/i.test(name)))
     && !(mentionsSalo(text) && !names.some((name) => /(?:сал|шквар|шпик)/i.test(normalizeRu(name))))
     && !(mentionsWithSugar(text) && !hasSeparateSugar && names.some((name) => /без\s+сахар/i.test(name)))
-    && !(mentionsWithoutSugar(text) && names.some((name) => /\bс\s+сахар/i.test(name)))
+    && getFoodTextSegments(text).every((segment) => {
+      const request = normalizeRu(segment)
+      const identity = request.match(/(?:^| )(компот|кофе|омлет|яичниц|йогурт)[а-я]*(?= |$)/)?.[1]
+      if (identity) {
+        const sameFood = names.filter((name) => new RegExp(`(?:^| )${identity}[а-я]*(?= |$)`).test(normalizeRu(name)))
+        return sameFood.length > 0 && sameFood.every((name) => respectsRecipeTerms(segment, name))
+      }
+      if (/ржан[а-я]* тост/.test(request)) return names.some((name) => respectsRecipeTerms(segment, name))
+      return names.length !== 1 || respectsRecipeTerms(segment, names[0])
+    })
+}
+
+function respectsRecipeTerms(request: string, name: string) {
+  const phrase = normalizeRu(request)
+  const candidate = normalizeRu(name)
+  const excludes = /(?:^|\s)без (?:добавления )?(молок|масл|сахар)[а-я]*(?=\s|$)/g
+  for (const [, ingredient] of phrase.matchAll(excludes)) {
+    const stem = ingredient === 'молок' ? '(?:молок|сливк)' : ingredient
+    if (new RegExp(`(?:^| )(?:с|со|в|на) ${stem}[а-я]*(?= |$)`).test(candidate)) return false
+    if (ingredient === 'молок' && /(?:^| )(?:молочн|сливочн)[а-я]*(?= |$)/.test(candidate)) return false
+    if (ingredient === 'молок' && /(?:^| )омлет/.test(candidate) && !/без молока/.test(candidate)) return false
+  }
+  if (/(?:^| )компот[а-я]*(?= |$)/.test(phrase) && !/(?:^| )компот[а-я]*(?= |$)/.test(candidate)) return false
+  if (/(?:^| )кофе(?= |$)/.test(phrase) && !/(?:^| )кофе(?= |$)/.test(candidate)) return false
+  if (/(?:^| )омлет[а-я]*(?= |$)/.test(phrase) && !/(?:^| )омлет[а-я]*(?= |$)/.test(candidate)) return false
+  if (/ржан[а-я]* тост[а-я]*/.test(phrase) && !(/ржан/.test(candidate) && /тост/.test(candidate))) return false
+  return true
 }
 
 export function matchesPhotoFoodName(recognized: string, catalogName: string) {
@@ -1560,7 +1594,8 @@ export function analyzeTextLocally(
       !((usesPan || plainWithoutButter) && food.id === 'bread-white-toast') &&
       !(withOil && /без масла/i.test(food.name)) &&
       !(withSugar && /без\s+сахар/i.test(food.name)) &&
-      !(withoutSugar && /\bс\s+сахар/i.test(food.name))
+      !(withoutSugar && /(?:^|\s)с\s+сахар/i.test(food.name)) &&
+      respectsRecipeTerms(chunk, food.name)
     const baseSource = customPool || allFoods
     const pool = storeHint ? baseSource.filter((f) => f.stores?.includes(storeHint)) : baseSource
     const effectivePool = pool.length > 0 ? pool : baseSource
@@ -1628,6 +1663,7 @@ export function analyzeTextLocally(
       stores: orderedStores,
       nutritionReference: bestFood.nutritionReference,
       portionNeedsReview: needsReview || Boolean(reviewNote),
+      catalogExact: getFoodMatchNames(bestFood).some(({ text }) => text === prepareSegment(chunk).text),
       grams,
       kcalPer100: bestFood.kcalPer100,
       proteinPer100: bestFood.proteinPer100,
@@ -1671,15 +1707,16 @@ export function analyzeTextLocally(
         }
       }
 
-      const reviewNote = milkPhrase.totalWeight
-        ? `Общий вес ${milkPhrase.totalWeight}. Уточните вес компонентов.`
-        : undefined
+      if (milkPhrase.totalWeight) {
+        unresolvedItems.push({ name: rawChunk, reason: 'catalog' })
+        continue
+      }
       for (const part of [milkPhrase.dish, milkPhrase.milk]) {
         const { bestFood, bestScore, bestCoverage, usedStore } = findBestForChunk(
           part, chunkStore, mentionsAddedOil(part), false, (food) => getDishWithoutMilk(food.name) === null,
         )
         if (bestFood && bestScore >= 165 && bestCoverage >= 0.9) {
-          pushMatchedChunk(part, bestFood, bestScore, usedStore, reviewNote)
+          pushMatchedChunk(part, bestFood, bestScore, usedStore)
         } else {
           unresolvedItems.push({ name: part, reason: 'catalog' })
         }
@@ -1797,6 +1834,10 @@ export function analyzeTextLocally(
           const end = i + len
           const lastNorm = normalizeRu(tokens[end - 1])
           if (!lastNorm || STOP_WORDS_RU.has(lastNorm)) continue
+          const nextNorm = end < n ? normalizeRu(tokens[end]) : ''
+          if (nextNorm === 'без' ||
+            (/^ржан/.test(lastNorm) && /^тост/.test(nextNorm)) ||
+            (lastNorm === 'кофе' && /^(?:черн|молот|растворим)/.test(nextNorm))) continue
           const endsWithCount = /^\d+(?:[.,]\d+)?$/.test(lastNorm) || Object.hasOwn(NUMBER_WORDS, lastNorm) || lastNorm === 'одно'
           if (end < n && endsWithCount) {
             const next = normalizeRu(tokens[end])
@@ -2041,11 +2082,14 @@ export function buildDayReview({ selectedDate, now, profile, targets, eaten, wat
 
 export function canAutoLogFood(response: AnalyzeFoodResponse, profile: UserProfile | undefined, threshold: number) {
   return !response.needsClarification
-    && response.items.length > 0
-    && (!response.isLocalFallback || response.allSegmentsMatched === true)
+    && response.items.length === 1
+    && response.isLocalFallback === true
+    && response.allSegmentsMatched === true
+    && !response.unresolvedItems?.length
     && response.confidence >= threshold
     && response.items.every((item) =>
-      item.confidence >= threshold && !item.isNewReference && !item.estimateSource && !item.portionNeedsReview && !evaluateFoodAgainstHealth(item, profile),
+      item.catalogExact === true && item.confidence >= threshold && !item.isNewReference &&
+      !item.estimateSource && !item.portionNeedsReview && !evaluateFoodAgainstHealth(item, profile),
     )
 }
 

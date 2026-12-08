@@ -111,12 +111,12 @@ const BioNumberField: React.FC<BioNumberFieldProps> = ({
   integer = false,
   onChangeValue,
 }) => {
-  const [draft, setDraft] = useState<string>(() => (Number.isFinite(value) ? String(value) : ''))
+  const [draft, setDraft] = useState<string>(() => value > 0 ? String(value) : '')
   const [focused, setFocused] = useState(false)
 
   useEffect(() => {
     if (!focused) {
-      setDraft(Number.isFinite(value) ? String(value) : '')
+      setDraft(value > 0 ? String(value) : '')
     }
   }, [value, focused])
 
@@ -124,7 +124,10 @@ const BioNumberField: React.FC<BioNumberFieldProps> = ({
     const raw = e.target.value
     setDraft(raw)
     const normalized = raw.replace(',', '.').trim()
-    if (!normalized) return
+    if (!normalized) {
+      onChangeValue(0)
+      return
+    }
     const parsed = Number(normalized)
     if (!Number.isFinite(parsed) || parsed <= 0) return
     const val = integer ? Math.round(parsed) : parsed
@@ -138,7 +141,7 @@ const BioNumberField: React.FC<BioNumberFieldProps> = ({
     const normalized = draft.replace(',', '.').trim()
     const parsed = Number(normalized)
     if (!normalized || !Number.isFinite(parsed) || parsed <= 0) {
-      setDraft(Number.isFinite(value) ? String(value) : '')
+      setDraft(value > 0 ? String(value) : '')
       return
     }
     let val = integer ? Math.round(parsed) : Math.round(parsed * 10) / 10
@@ -443,12 +446,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             </div>
           </div>
-          <div
+          {previewTargets.bmr > 0 && <div
             className="mono text-xs px-3.5 py-2 rounded-xl bg-[var(--accent-soft)] font-bold"
             style={{ color: 'var(--accent-ink)' }}
           >
             Обмен {previewTargets.bmr} · Расход {previewTargets.tdee} ккал
-          </div>
+          </div>}
         </div>
 
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
@@ -465,6 +468,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               }
               className="bio-select mt-1.5"
             >
+              <option value="">Не указан</option>
               <option value="male">Мужской</option>
               <option value="female">Женский</option>
             </select>
@@ -573,14 +577,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         {/* Спокойный мини-итог по биометрическим параметрам */}
         <div className="rounded-xl px-3.5 py-2.5 bg-[var(--input-bg)] border border-[var(--glass-border)] text-xs text-[var(--text-muted)] flex flex-wrap items-center justify-between gap-2">
-          <span>Дневная норма по вашим параметрам:</span>
+          {previewTargets.kcal > 0 ? <><span>Дневная норма по вашим параметрам</span>
           <span className="mono text-[var(--text-secondary)] font-semibold">
             {previewTargets.kcal} ккал · Белки {previewTargets.protein} г · Жиры {previewTargets.fat} г · Углеводы{' '}
             {previewTargets.carbs} г · Вода {previewTargets.waterMl} мл
-          </span>
+          </span></> : <span>Укажите пол, возраст, рост и вес, чтобы рассчитать дневную цель.</span>}
         </div>
       </section>
 
+      {saveError && <p role="alert" className="text-sm text-[var(--c-danger)]">{saveError}</p>}
+      <div className="settings-save-row">
+        <button type="submit" disabled={saving || !hasUnsavedChanges} className="pill-btn accent px-5 py-2.5">
+          <KaloriumIcon name="sohranit" className="w-4 h-4" variant="on-accent" />
+          {saving ? 'Сохраняем…' : 'Сохранить настройки'}
+        </button>
+      </div>
+
+      <details className="settings-details glass bio-card">
+        <summary>Анализы и рекомендации</summary>
       <LabResultsEditor
         results={form.labResults ?? {}}
         history={profile.labHistory ?? []}
@@ -589,11 +603,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         onToggleEnabled={(nextEnabled) => void handleToggleLabsEnabled(nextEnabled)}
         onChange={(labResults) => setForm((draft) => ({ ...draft, labResults }))}
       />
-
-      {saveError && <p role="alert" className="text-sm text-[var(--c-danger)]">{saveError}</p>}
+      {previewTargets.activeHealthFlags?.length ? <LabNutritionFocus focus={previewTargets.nutritionFocus} /> : null}
+      </details>
 
       {/* БЛОК 3: ВИЗУАЛЬНОЕ РАСПИСАНИЕ ПРИЁМОВ ПИЩИ (24Ч) */}
-      <section className="bio-card glass space-y-4">
+      <details className="settings-details bio-card glass space-y-4">
+        <summary>Расписание приёмов пищи</summary>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="section-leading gap-2.5">
             <KaloriumIcon name="raspisanie" className="settings-section-icon" />
@@ -707,20 +722,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         <div className="rounded-xl p-4 flex flex-wrap items-center justify-between gap-3 bg-[var(--accent-soft)] border border-[var(--glass-border)]">
           <div className="space-y-1">
-            <span className="text-xs text-[var(--text-secondary)] block">
-              Итоговая цель дня:{' '}
-              <strong className="mono text-[var(--text-primary)]">{previewTargets.kcal} ккал</strong> · Белки{' '}
-              <strong className="mono text-[var(--c-protein)]">{previewTargets.protein} г</strong> · Жиры{' '}
-              <strong className="mono text-[var(--c-fat)]">{previewTargets.fat} г</strong> · Углеводы{' '}
-              <strong className="mono text-[var(--c-carb)]">{previewTargets.carbs} г</strong>
-            </span>
-            <LabNutritionFocus focus={previewTargets.nutritionFocus} />
-            {previewTargets.activeHealthFlags && previewTargets.activeHealthFlags.length > 0 && (
-              <div className="text-[11px] text-[var(--text-secondary)]">
-                <strong className="text-[var(--text-primary)]">Рекомендации по анализам: </strong>
-                {previewTargets.activeHealthFlags.join(' · ')}
-              </div>
-            )}
             {hasUnsavedChanges && (
               <span className="text-[11px] font-semibold block" style={{ color: 'var(--accent-ink)' }}>
                 Есть несохранённые изменения — нажмите «Сохранить настройки»
@@ -747,19 +748,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </button>
           </div>
         </div>
-      </section>
+      </details>
 
       <details className="glass bio-card text-sm text-[var(--text-secondary)]">
         <summary className="font-semibold text-[var(--text-primary)] cursor-pointer">Инструкция по умному добавлению</summary>
         <ul className="mt-3 list-disc space-y-2 pl-5">
-          <li><strong>Быстрый ввод.</strong> Нижняя кнопка с клавиатурой открывает текст и поиск по базе. Проверьте найденные позиции и подтвердите запись. В MAX после остановки микрофона расшифровка появится в поле, где её можно отредактировать перед разбором.</li>
+          <li><strong>Быстрый ввод.</strong> Нижняя кнопка с листом и карандашом открывает строку поиска. Проверьте найденные позиции и подтвердите запись. В MAX после остановки микрофона расшифровку можно отредактировать перед разбором.</li>
           <li><strong>Текст и голос.</strong> Сначала идёт поиск в каталоге. Учитываются указанная порция, состав и способ приготовления. Можно сказать «гречневая каша на молоке» или «на молоке гречневая каша». Для отдельных продуктов используйте «плюс» или «+». Если часть продуктов не удалось подобрать, повторите разбор кнопкой под сообщением. В карточке показано, сколько штук или ложек учтено, сколько весит одна единица и каков общий вес, если эти данные доступны. Указанный вами вес можно проверить и изменить в карточке.</li>
           <li><strong>Ложки, кусочки и яйца.</strong> Говорите обычными фразами, например «я съел два жареных яйца и выпил сладкий чай с тремя ложечками сахара». Приложение подберёт яичницу из двух яиц и чёрный чай с отдельной порцией сахара. Если указать зелёный чай, приложение сохранит этот вариант. Ложка сахара по умолчанию — чайная, 5 г. Столовая ложка — 15 г. Точный вес можно ввести в карточке.</li>
           <li><strong>Фото.</strong> Различимые продукты показываются отдельными карточками. Для подходящей записи используются КБЖУ из каталога или справочника. Для общего названия возможна оценка по сопоставимым продуктам или оценка ассистента, о чём сообщается в карточке. Вес по фото приблизительный.</li>
           <li><strong>Штрихкод и QR.</strong> Наведите камеру на код с упаковки или выберите снимок. Приложение ищет GTIN в каталоге «Диетики» и внешнем пищевом справочнике. Если полной карточки нет, сфотографируйте этикетку или перенесите данные вручную. Сверьте название и КБЖУ на 100 г перед сохранением. Для обычной ссылки в QR используйте штрихкод с той же упаковки.</li>
           <li><strong>Текст и фото в одном окне.</strong> Если после диктовки вы добавили фото, вернуться к тексту можно кнопкой «К текстовому черновику» или вкладкой «Голос и текст». У фото своя подпись. Каждый разбор записывается отдельно, в выбранный приём пищи.</li>
           <li><strong>Как исправить.</strong> Поменяйте вес в карточке или нажмите «Уточнить название или приготовление». Крестик убирает лишнюю позицию. Для товара с этикеткой можно ввести точные КБЖУ через «Продукты».</li>
-          <li><strong>Как записать.</strong> При включённой автозаписи уверенно распознанные позиции из базы могут попасть в дневник сразу. Оценки по фото и приблизительные оценки ассистента не попадают в общий каталог и подтверждаются кнопкой «Записать в …». Подтверждённое справочное блюдо может пополнить личную базу при записи.</li>
+          <li><strong>Как записать.</strong> При включённой автозаписи сразу сохраняется только одна точно найденная позиция с известной порцией. Составные запросы и оценки требуют подтверждения. Товар, добавленный по этикетке, остаётся в личной базе до проверки администратором.</li>
         </ul>
       </details>
 

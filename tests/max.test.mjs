@@ -160,7 +160,7 @@ test('MAX защищает дневники, хранит их раздельн�
   assert.equal((await request('PATCH', `/api/diary/${id}`, { name: 'Подмена' }, second)).status, 404)
   const food = await request('POST', '/api/custom-foods', { name: 'Личный рецепт', barcode: '9871234567893' }, first)
   assert.equal(food.status, 201)
-  assert.equal(food.output.contributed, false)
+  assert.equal(food.output.submitted, false)
   assert.deepEqual((await state(second)).customFoods, [])
   assert.deepEqual((await state(second)).diary, [])
 

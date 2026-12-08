@@ -62,17 +62,19 @@ import {
   transcribeAudioWithPositionApi,
 } from './positionapi.mjs'
 import {
-  contributeFoodToCatalog,
   findCatalogHintsForPrompt,
   getCatalogCounts,
   getFoodsByIds,
   getPhotoAnalysisCache,
   groundAnalyzeResultWithCatalog,
   lookupBarcodeWithCache,
+  listPendingFoods,
   matchTextWithFoodReferences,
   matchTextWithFullCatalog,
+  moderateFood,
   savePhotoAnalysisCache,
   searchCatalog,
+  validateFoodForPublication,
 } from './catalog.mjs'
 import { getFoodReference } from './food-references.mjs'
 import { getSpeechServiceUrl, transcribeWithWhisper } from './speech.mjs'
@@ -622,6 +624,12 @@ async function handleApi(req, res, urlObj) {
 
     if (pathname === '/api/admin/catalog' && method === 'GET') {
       const params = urlObj.searchParams
+      if (params.get('source') === 'pending') {
+        return sendJson(res, 200, {
+          ...await listPendingFoods(params.get('q'), params.get('offset')),
+          ...await getCatalogCounts(null),
+        })
+      }
       return sendJson(
         res,
         200,
@@ -632,6 +640,19 @@ async function handleApi(req, res, urlObj) {
           limit: 24,
         }),
       )
+    }
+
+    if (pathname === '/api/admin/catalog/review' && method === 'POST') {
+      const body = await readJsonBody(req)
+      if (!body?.id || typeof body.approve !== 'boolean') return sendJson(res, 400, { error: 'Укажите решение по карточке' })
+      try {
+        if (!await moderateFood(String(body.id), body.approve)) {
+          return sendJson(res, 409, { error: 'Карточку уже проверили или удалили' })
+        }
+        return sendJson(res, 200, { ok: true })
+      } catch (error) {
+        return sendJson(res, 400, { error: error.message })
+      }
     }
 
     if (pathname === '/api/admin/max' && method === 'GET') {
@@ -842,8 +863,7 @@ async function handleApi(req, res, urlObj) {
       return sendJson(res, 400, { error: 'Проверьте параметры профиля' })
     }
     try {
-      const profile = await updateUserProfile(userId, body)
-      return sendJson(res, 200, { profile })
+      return sendJson(res, 200, await updateUserProfile(userId, body))
     } catch (error) {
       return sendJson(res, error?.statusCode || 400, { error: error.message })
     }
@@ -943,20 +963,6 @@ async function handleApi(req, res, urlObj) {
     return sendJson(res, 200, { items: await getFoodsByIds(userState, ids) })
   }
 
-  if (pathname === '/api/foods/contribute' && method === 'POST') {
-    const body = await readJsonBody(req)
-    try {
-      const { item, added } = await contributeFoodToCatalog(body || {})
-      return sendJson(res, added ? 201 : 200, {
-        item,
-        added,
-        ...(await getCatalogCounts(userState)),
-      })
-    } catch (error) {
-      return sendJson(res, 400, { error: error instanceof Error ? error.message : 'Некорректные данные продукта' })
-    }
-  }
-
   if (pathname === '/api/foods/match-text' && method === 'POST') {
     const body = await readJsonBody(req)
     const text = String(body?.text || '').trim()
@@ -964,8 +970,12 @@ async function handleApi(req, res, urlObj) {
     return sendJson(res, 200, await matchTextWithFullCatalog(userState, text, body?.mealHint))
   }
 
-  if (pathname === '/api/custom-foods' && method === 'POST') {
-    const body = await readJsonBody(req)
+  if ((pathname === '/api/custom-foods' || pathname === '/api/foods/contribute') && method === 'POST') {
+    const body = (await readJsonBody(req)) || {}
+    const submitted = pathname === '/api/foods/contribute' || body.shareToCatalog === true
+    const name = String(body.name || '').trim().slice(0, 140)
+    if (name.length < 2) return sendJson(res, 400, { error: 'Укажите название продукта' })
+    if (body.source === 'ai') return sendJson(res, 400, { error: 'Оценки ассистента нельзя публиковать как данные с этикетки' })
     const brand = body.brand ? String(body.brand).trim().slice(0, 80) : undefined
     const barcode = body.barcode ? String(body.barcode).replace(/\D/g, '') : undefined
     const stores = Array.isArray(body.stores)
@@ -974,8 +984,8 @@ async function handleApi(req, res, urlObj) {
         ? body.stores.split(',').map((s) => s.trim()).filter(Boolean).slice(0, 6)
         : undefined
     const food = {
-      id: `custom_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-      name: String(body.name || 'Своё блюдо'),
+      id: `custom_${crypto.randomUUID()}`,
+      name,
       category: String(body.category || 'Мои рецепты'),
       iconKey: String(body.iconKey || 'dish'),
       kcalPer100: Math.max(0, Math.round(Number(body.kcalPer100 || 0))),
@@ -990,37 +1000,26 @@ async function handleApi(req, res, urlObj) {
       stores,
       barcode: barcode || undefined,
       isCustom: true,
-      source: 'custom',
+      source: submitted ? 'pending' : 'custom',
+    }
+    try {
+      if (submitted) validateFoodForPublication({ ...body, name })
+      if (barcode && !/^(?:\d{8}|\d{12,14})$/.test(barcode)) throw new Error('Проверьте штрихкод с упаковки')
+      if (!Number.isFinite(food.defaultGrams) || food.defaultGrams > 5000 ||
+        [food.kcalPer100, food.proteinPer100, food.fatPer100, food.carbsPer100, food.fiberPer100].some((value) => !Number.isFinite(value))) {
+        throw new Error('Проверьте вес порции и значения КБЖУ')
+      }
+    } catch (error) {
+      return sendJson(res, 400, { error: error.message })
     }
     const customFoods = await createUserCustomFood(userId, food)
 
-    let contributed = null
-    if (body.shareToCatalog === true) {
-      try {
-        contributed = await contributeFoodToCatalog({
-          name: food.name,
-          brand,
-          stores,
-          barcode,
-          category: food.category,
-          iconKey: food.iconKey,
-          kcalPer100: food.kcalPer100,
-          proteinPer100: food.proteinPer100,
-          fatPer100: food.fatPer100,
-          carbsPer100: food.carbsPer100,
-          fiberPer100: food.fiberPer100,
-          defaultGrams: food.defaultGrams,
-          source: 'community',
-        })
-      } catch {
-        // Личный продукт всё равно сохранён
-      }
-    }
-
     return sendJson(res, 201, {
       food,
+      item: food,
+      added: true,
       customFoods,
-      contributed: Boolean(contributed?.added),
+      submitted,
       ...(await getCatalogCounts({ ...userState, customFoods })),
     })
   }
@@ -1307,7 +1306,7 @@ async function handleApi(req, res, urlObj) {
             tokens: {},
             meta: {
               action: hasImage ? 'photo_recognition' : 'voice_or_text',
-              model: hasImage ? settings.aiConfig.visionModel : settings.aiConfig.textModel,
+              model: err?.model || (hasImage ? settings.aiConfig.visionModel : settings.aiConfig.textModel),
               latencyMs: err?.latencyMs || 0,
               status: 'error',
               summary: describeAiFailureSummary(err),
@@ -1341,7 +1340,7 @@ async function handleApi(req, res, urlObj) {
         tokens: {},
         meta: {
           action: body.imageBase64 ? 'photo_recognition' : 'voice_or_text',
-          model: body.imageBase64 ? settings.aiConfig.visionModel : settings.aiConfig.textModel,
+          model: err.model || (body.imageBase64 ? settings.aiConfig.visionModel : settings.aiConfig.textModel),
           latencyMs: err.latencyMs || 0,
           status: 'error',
           summary: describeAiFailureSummary(err),

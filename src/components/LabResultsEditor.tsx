@@ -137,11 +137,12 @@ export function LabResultsEditor({
             {LAB_FIELDS.map(({ key, label, unit, max }) => {
               const { direction, level, reference } = summary.readings[key]
               const status = direction === 'missing' ? 'Не заполнено'
-                : direction === 'within' ? 'В пределах'
-                  : direction === 'low' ? 'Ниже ориентира'
-                    : level === 1 ? 'Пограничное' : level === 2 ? 'Повышено' : 'Значительно выше'
+                : direction === 'unrated' ? 'Укажите пол в профиле'
+                  : direction === 'within' ? 'В пределах'
+                    : direction === 'low' ? 'Ниже ориентира'
+                      : level === 1 ? 'Пограничное' : level === 2 ? 'Повышено' : 'Значительно выше'
               return (
-                <tr key={key} data-lab-status={direction === 'missing' ? 'missing' : level}>
+                <tr key={key} data-lab-status={direction === 'missing' || direction === 'unrated' ? 'missing' : level}>
                   <th scope="row">
                     <label htmlFor={`lab-${key}`}>{label}</label>
                     <small>{unit}<span className="lab-mobile-reference"> · {reference}</span></small>
