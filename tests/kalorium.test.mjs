@@ -639,11 +639,18 @@ test('Карточка по штрихкоду видна владельцу и 
 
 test('Неизвестный штрихкод, недоступный справочник и неполная этикетка различаются', async (t) => {
   const providerFetch = globalThis.fetch
-  const unknownCode = '4024528085017'
+  const unknownCode = '4024528085079'
+  const externalNonFoodCode = '4024528085031'
   const partialCode = '4024528085093'
   let outage = false
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     const target = new URL(url)
+    if (target.hostname === 'world.openproductsfacts.org') {
+      if (target.pathname.includes(externalNonFoodCode)) {
+        return Response.json({ product: { code: externalNonFoodCode, product_name_ru: 'Тестовый блокнот', product_type: 'product' } })
+      }
+      return Response.json({}, { status: 404 })
+    }
     if (target.hostname.endsWith('.openfoodfacts.org')) {
       if (outage) return new Response(null, { status: 503 })
       if (target.pathname.includes(partialCode)) {
@@ -658,6 +665,18 @@ test('Неизвестный штрихкод, недоступный справ
   })
 
   const headers = { cookie: userCookie }
+  const known = await request('GET', '/api/barcode/04024528085017', undefined, headers)
+  assert.equal(known.status, 200)
+  assert.equal(known.result.nonFood.brand, 'Sponsor')
+  assert.equal(known.result.nonFood.name, 'Скобы для степлера 24/6')
+  assert.equal(known.result.product, undefined)
+  assert.equal(known.result.draft, undefined)
+  const external = await request('GET', `/api/barcode/${externalNonFoodCode}`, undefined, headers)
+  assert.equal(external.status, 200)
+  assert.equal(external.result.nonFood.name, 'Тестовый блокнот')
+  const nonFoodSave = await request('POST', '/api/foods/contribute', { name: 'Скобы', barcode: '4024528085017' }, headers)
+  assert.equal(nonFoodSave.status, 400)
+  assert.match(nonFoodSave.result.error, /непищевому/)
   const missing = await request('GET', `/api/barcode/${unknownCode}`, undefined, headers)
   assert.equal(missing.status, 404)
   assert.equal(missing.result.code, 'BARCODE_NOT_FOUND')
@@ -694,6 +713,7 @@ test('Запись русской речи идёт во внутренний с
     assert.equal(target.pathname, '/asr')
     assert.equal(target.searchParams.get('language'), 'ru')
     assert.equal(target.searchParams.get('vad_filter'), 'true')
+    assert.match(target.searchParams.get('initial_prompt'), /дневник питания/)
     assert.equal(init.body.get('audio_file').type, 'audio/webm')
     assert.equal(init.headers, undefined)
     return unavailable ? new Response(null, { status: 503 }) : Response.json({ text: ' Два яйца и чай. ' })
@@ -796,6 +816,34 @@ test('Тайм-аут анализа фото оставляет время ре
 
   fetchMock.mock.mockImplementation(async () => new Response(null, { status: 504 }))
   await assert.rejects(callPositionChatCompletion(request), { statusCode: 504, isTimeout: true })
+})
+
+test('Фото при сбое PositionAPI отправляется независимому провайдеру с отдельным ключом', async (t) => {
+  const { callPositionChatCompletion } = await import('../server/positionapi.mjs')
+  const original = process.env.OPENAI_VISION_API_KEY
+  process.env.OPENAI_VISION_API_KEY = 'test-vision-fallback'
+  t.after(() => {
+    if (original === undefined) delete process.env.OPENAI_VISION_API_KEY
+    else process.env.OPENAI_VISION_API_KEY = original
+  })
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async (input, init) => {
+    calls.push([String(input), init.headers.Authorization, JSON.parse(init.body).model])
+    return calls.length === 1 ? new Response(null, { status: 404 }) : completion('gpt-5.4-mini', { items: [] })
+  })
+  const result = await callPositionChatCompletion({
+    aiConfig: { apiKey: 'test-primary', baseUrl: 'https://positionapi.top/check' },
+    model: 'deepseek-v4-pro',
+    kind: 'vision',
+    messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'data:image/jpeg;base64,AAAA' } }] }],
+    parse: JSON.parse,
+  })
+  assert.deepEqual(calls, [
+    ['https://positionapi.top/v1/chat/completions', 'Bearer test-primary', 'gpt-5.4-mini'],
+    ['https://api.openai.com/v1/chat/completions', 'Bearer test-vision-fallback', 'gpt-5.4-mini'],
+  ])
+  assert.deepEqual(result.parsed, { items: [] })
+  assert.deepEqual(result.usage, {})
 })
 
 test('Фото пропускает текстовую модель и повторяет запрос после ответа без списка продуктов', async (t) => {
@@ -1113,6 +1161,11 @@ test('Диктовка сохраняет количества у нужных �
     assert.equal(result.allSegmentsMatched, true, text)
     assert.deepEqual(result.items.map((item) => [item.foodId, item.grams]), [[foodId, grams]], text)
   }
+  const dumplings = await request('POST', '/api/foods/match-text', { text: 'На обед я ел пельмени жареные.' }, { cookie: userCookie })
+  assert.equal(dumplings.status, 200)
+  assert.equal(dumplings.result.mealType, 'lunch')
+  assert.equal(dumplings.result.allSegmentsMatched, true)
+  assert.deepEqual(dumplings.result.items.map(({ foodId, grams }) => [foodId, grams]), [['dish-pelmeni-fried', 220]])
   for (const [text, note, grams] of [
     ['два яйца жареных кусочек хлеба и борщ', /^1 кусочек/, 30],
     ['два яйца жареных, кусок хлеба 40 г и борщ', /^1 кусок/, 40],

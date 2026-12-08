@@ -39,6 +39,7 @@ services:
     environment:
       ASR_ENGINE: faster_whisper
       ASR_MODEL: ${WHISPER_MODEL:-base}
+      ASR_QUANTIZATION: int8
       ASR_MODEL_PATH: /data/whisper
       MAX_PENDING_REQUESTS: 4
       MAX_UPLOAD_SIZE_MB: 5
@@ -69,6 +70,7 @@ services:
       DIETICA_MAX_MODE: "1"
       KALORIUM_APP_PASSWORD: ${KALORIUM_APP_PASSWORD:-}
       WHISPER_ASR_URL: http://speech:9000
+      OPENAI_VISION_API_KEY: ${OPENAI_VISION_API_KEY:-}
     expose:
       - "3001"
     healthcheck:

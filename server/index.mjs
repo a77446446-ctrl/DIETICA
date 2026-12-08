@@ -57,6 +57,7 @@ import {
   applyTokenUsageToStats,
   getAiQueuePosition,
   getAiQueueStatus,
+  getVisionFallbackKey,
   pickPreferredModel,
   readFoodLabelWithPositionApi,
   transcribeAudioWithPositionApi,
@@ -68,6 +69,7 @@ import {
   getPhotoAnalysisCache,
   groundAnalyzeResultWithCatalog,
   lookupBarcodeWithCache,
+  getVerifiedNonFood,
   listPendingFoods,
   matchTextWithFoodReferences,
   matchTextWithFullCatalog,
@@ -211,7 +213,6 @@ function isSameOriginMutation(req) {
 
 function syncConfiguredModelsWithAvailable(settings) {
   const avail = settings.tokenStats?.availableModels || []
-  if (avail.length === 0) return false
   const nextVision = pickPreferredModel(avail, settings.aiConfig.visionModel, 'vision')
   const nextText = pickPreferredModel(avail, settings.aiConfig.textModel, 'text')
   if (nextVision !== settings.aiConfig.visionModel || nextText !== settings.aiConfig.textModel) {
@@ -328,7 +329,7 @@ async function saveAiUsage(snapshot, providerUsage, failure) {
       : providerUsage.meta
     const tmpHolder = { aiConfig: current.aiConfig, tokenStats: { ...current.tokenStats }, usageLogs: [] }
     const logEntry = applyTokenUsageToStats(tmpHolder, providerUsage.tokens, meta)
-    if (failure?.statusCode === 402) {
+    if (failure?.statusCode === 402 && failure.provider !== 'openai') {
       tmpHolder.tokenStats.lastCheckStatus = 'no_balance'
       tmpHolder.tokenStats.lastCheckMessage = 'Закончился баланс токенов на ключе (код 402)'
       tmpHolder.tokenStats.remainingTokens = 0
@@ -341,6 +342,7 @@ async function saveAiUsage(snapshot, providerUsage, failure) {
 }
 
 function describeAiFailureSummary(err) {
+  if (err?.attempts?.length) return err.attempts.join(' · ')
   if (err?.isTimeout) return 'Истекло время ожидания PositionAPI'
   if (err?.statusCode === 429) return 'PositionAPI ограничил запросы (429)'
   if (err?.statusCode === 402) return 'Исчерпан баланс PositionAPI (402)'
@@ -350,6 +352,7 @@ function describeAiFailureSummary(err) {
 }
 
 const QUIET_AI_UNAVAILABLE = 'Ассистент сейчас временно недоступен, повторите попытку чуть позже.'
+const PHOTO_AI_UNAVAILABLE = 'Сервис распознавания фото не ответил. Повторите попытку или найдите блюдо по подписи.'
 const activeBackgroundJobIds = new Set()
 
 function sendAiFailure(res, error) {
@@ -734,7 +737,9 @@ async function handleApi(req, res, urlObj) {
         if (typeof body.internalTokenMultiplier === 'number') {
           aiConfig.internalTokenMultiplier = Math.min(1000, Math.max(0.01, body.internalTokenMultiplier))
         }
-        return { ...current, aiConfig }
+        const next = { ...current, aiConfig }
+        syncConfiguredModelsWithAvailable(next)
+        return next
       })
       const logs = await loadUsageLogs(80)
       return sendJson(res, 200, sanitizeAdminSettings(updated, logs))
@@ -1003,8 +1008,9 @@ async function handleApi(req, res, urlObj) {
       source: submitted ? 'pending' : 'custom',
     }
     try {
-      if (submitted) validateFoodForPublication({ ...body, name })
       if (barcode && !/^(?:\d{8}|\d{12,14})$/.test(barcode)) throw new Error('Проверьте штрихкод с упаковки')
+      if (barcode && getVerifiedNonFood(barcode)) throw new Error('Этот штрихкод относится к непищевому товару')
+      if (submitted) validateFoodForPublication({ ...body, name })
       if (!Number.isFinite(food.defaultGrams) || food.defaultGrams > 5000 ||
         [food.kcalPer100, food.proteinPer100, food.fatPer100, food.carbsPer100, food.fiberPer100].some((value) => !Number.isFinite(value))) {
         throw new Error('Проверьте вес порции и значения КБЖУ')
@@ -1040,7 +1046,7 @@ async function handleApi(req, res, urlObj) {
 
   if (pathname.startsWith('/api/barcode/') && method === 'GET') {
     const code = pathname.slice('/api/barcode/'.length).replace(/\D/g, '')
-    if (!code) return sendJson(res, 400, { error: 'Укажите цифры штрихкода' })
+    if (!/^(?:\d{8}|\d{12,14})$/.test(code)) return sendJson(res, 400, { error: 'Проверьте цифры штрихкода' })
     try {
       const found = await lookupBarcodeWithCache(userState, code)
       if (!found) {
@@ -1060,7 +1066,7 @@ async function handleApi(req, res, urlObj) {
     if (typeof body?.imageBase64 !== 'string' || !/^data:image\/(?:jpeg|png|webp);base64,[a-z0-9+/]+={0,2}$/i.test(body.imageBase64)) {
       return sendJson(res, 400, { error: 'Выберите чёткое фото пищевой этикетки.' })
     }
-    if (settings.aiConfig.aiEnabled === false || !settings.aiConfig.apiKey?.trim()) {
+    if (settings.aiConfig.aiEnabled === false || !(settings.aiConfig.apiKey?.trim() || getVisionFallbackKey())) {
       return sendJson(res, 503, { error: 'Чтение этикетки по фото недоступно. Заполните данные с упаковки вручную.' })
     }
     try {
@@ -1127,7 +1133,7 @@ async function handleApi(req, res, urlObj) {
         code: 'AI_DISABLED',
       }
     }
-    if (!settings.aiConfig.apiKey || !settings.aiConfig.apiKey.trim()) {
+    if (!settings.aiConfig.apiKey?.trim() && !(hasImage && getVisionFallbackKey())) {
       return {
         status: 400,
         error: 'Ассистент «Диетика» сейчас не активирован. Подключите его в разделе Админ.',
@@ -1269,7 +1275,7 @@ async function handleApi(req, res, urlObj) {
         code: 'AI_DISABLED',
       })
     }
-    if (!settings.aiConfig.apiKey || !settings.aiConfig.apiKey.trim()) {
+    if (!settings.aiConfig.apiKey?.trim() && !(hasImage && getVisionFallbackKey())) {
       return sendJson(res, 400, {
         error: 'Ассистент «Диетика» сейчас не активирован. Подключите его в разделе Админ.',
         code: 'NO_API_KEY',
@@ -1315,7 +1321,7 @@ async function handleApi(req, res, urlObj) {
         } catch {
           // ignore logging failure
         }
-        await updateAiFoodJob(job.id, { status: 'failed', errorMessage: QUIET_AI_UNAVAILABLE })
+        await updateAiFoodJob(job.id, { status: 'failed', errorMessage: hasImage ? PHOTO_AI_UNAVAILABLE : QUIET_AI_UNAVAILABLE })
       } finally {
         activeBackgroundJobIds.delete(job.id)
       }
@@ -1381,6 +1387,15 @@ async function handleApi(req, res, urlObj) {
       return sendJson(res, 200, { text })
     } catch (err) {
       if (speechServiceUrl) {
+        if (err.statusCode !== 400) {
+          await saveAiUsage(settings, {
+            tokens: {},
+            meta: {
+              action: 'voice_transcribe', model: 'faster-whisper', latencyMs: err.latencyMs || 0, status: 'error',
+              summary: err.statusCode === 504 ? 'Истекло время ожидания Faster Whisper' : 'Сервис Faster Whisper недоступен',
+            },
+          }).catch(() => {})
+        }
         return sendJson(res, err.statusCode || 503, { error: err.message, code: 'VOICE_TRANSCRIBE_FAILED' })
       }
       await saveAiUsage(settings, {

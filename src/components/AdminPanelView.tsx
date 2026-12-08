@@ -50,15 +50,15 @@ function describeModelOption(modelId: string, kind: 'vision' | 'text'): string {
   const m = modelId.toLowerCase()
   if (/^gemini.*flash/i.test(m)) {
     return kind === 'vision'
-      ? `${modelId} (рекомендуется · фото, голос, быстро)`
-      : `${modelId} (рекомендуется · быстрый разбор и голос)`
+      ? `${modelId} (фото · быстрая модель)`
+      : `${modelId} (быстрый разбор текста)`
   }
   if (/^gemini/i.test(m)) {
-    return `${modelId} (фото, голос и текст · точная)`
+    return `${modelId} (фото и текст)`
   }
   if (/^gpt-(?:5\.4-mini|4o-mini)/i.test(m)) {
     return kind === 'vision'
-      ? `${modelId} (рекомендуется · стабильно для фото)`
+      ? `${modelId} (фото и текст)`
       : `${modelId} (рекомендуется · стабильный разбор и советы)`
   }
   if (/^gpt-/i.test(m)) {
@@ -468,6 +468,9 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
         : [visionModel, textModel, 'gemini-3.8-flash', 'gpt-5.4-mini', 'gpt-5.4', 'claude-sonnet-5'],
     ),
   ).filter(Boolean)
+  const photoModels = [...new Set([visionModel, ...modelChoices.filter((model) =>
+    /^(?:gpt-(?:4o|5|6)|claude|gemini|grok)/i.test(model) && !/codex|embed|whisper|tts|image/i.test(model),
+  )])].filter(Boolean)
 
   return (
     <div className="admin-shell">
@@ -884,7 +887,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
           <label className="space-y-1.5 text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)] block">
             Модель для камеры / фото еды
             <select value={visionModel} onChange={(e) => setVisionModel(e.target.value)} className="bio-select font-normal">
-              {modelChoices.map((m) => (
+              {photoModels.map((m) => (
                 <option key={m} value={m}>
                   {describeModelOption(m, 'vision')}
                 </option>
@@ -893,7 +896,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
           </label>
 
           <label className="space-y-1.5 text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)] block">
-            Модель для диктовки и советов
+            Модель для разбора текста и советов
             <select value={textModel} onChange={(e) => setTextModel(e.target.value)} className="bio-select font-normal">
               {modelChoices.map((m) => (
                 <option key={m} value={m}>

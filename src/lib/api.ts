@@ -247,6 +247,7 @@ export const api = {
         savedToCatalog?: boolean
       }
       draft?: FoodLabelDraft
+      nonFood?: { code: string; name: string; brand: string; source: string }
       catalogTotal?: number
       communityCount?: number
     }>(`/api/barcode/${encodeURIComponent(code)}`),

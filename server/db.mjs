@@ -4,6 +4,7 @@ import { createInitialSettingsPayload } from './migrate.mjs'
 import { getPool, withTransaction } from './pg.mjs'
 import { getFoodReference } from './food-references.mjs'
 import { getSpeechServiceUrl } from './speech.mjs'
+import { getVisionFallbackKey } from './positionapi.mjs'
 
 const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]'])
 
@@ -114,6 +115,7 @@ export function sanitizePublicState(userState, settings) {
     recentFoodIds: userState.recentFoodIds,
     aiStatus: {
       configured: Boolean(aiEnabled && hasStoredKey),
+      photoConfigured: Boolean(aiEnabled && (hasStoredKey || getVisionFallbackKey())),
       voiceConfigured: Boolean(aiEnabled && (getSpeechServiceUrl() || hasStoredKey)),
       aiEnabled,
       hasStoredKey,

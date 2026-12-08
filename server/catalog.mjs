@@ -1004,11 +1004,39 @@ export async function groundAnalyzeResultWithCatalog(userState, result, opts = {
   }
 }
 
+const verifiedNonFood = new Map([
+  // Точное совпадение проверено по справочнику barcode-list.ru.
+  ['4024528085017', { name: 'Скобы для степлера 24/6', brand: 'Sponsor', source: 'Справочник штрихкодов' }],
+])
+
+export function getVerifiedNonFood(rawCode) {
+  return equivalentBarcodes(String(rawCode || '')).map((code) => verifiedNonFood.get(code)).find(Boolean)
+}
+
+async function lookupNonFood(codes, equivalentCodes) {
+  for (const code of codes) {
+    try {
+      const url = `https://world.openproductsfacts.org/api/v2/product/${encodeURIComponent(code)}.json?fields=code,product_name,product_name_ru,brands,product_type&product_type=product` // Только товары общего ассортимента.
+      const response = await fetch(url, { signal: AbortSignal.timeout(3000), redirect: 'error', headers: { 'User-Agent': 'DIETICA/1.0' } })
+      if (!response.ok) continue
+      const { product } = await response.json()
+      if (!product || !equivalentCodes.includes(String(product.code || '')) || product.product_type === 'food') continue
+      const name = decodeHtmlEntities(product.product_name_ru || product.product_name).trim().slice(0, 140)
+      if (name) return { name, brand: String(product.brands || '').split(',')[0].trim().slice(0, 80), source: 'Open Products Facts' }
+    } catch {
+      // Общий справочник может быть недоступен. Результат пищевого поиска сохраняется.
+    }
+  }
+  return null
+}
+
 export async function lookupBarcodeWithCache(userState, rawCode) {
   const code = String(rawCode || '').replace(/\D/g, '')
   if (!code) throw new Error('Укажите цифры штрихкода')
 
   const local = await findBarcodeLocally(userState, code)
+  const knownNonFood = getVerifiedNonFood(code)
+  if (knownNonFood) return { nonFood: { code, ...knownNonFood } }
   if (local) {
     return {
       product: {
@@ -1033,9 +1061,12 @@ export async function lookupBarcodeWithCache(userState, rawCode) {
 
   const externalCode = code.length === 14 && code.startsWith('0') ? code.slice(1) : code
   const fields = 'code,product_name,product_name_ru,brands,stores,nutriments,image_front_small_url,serving_quantity'
-  const endpoints = [
+  const candidates = [
     ...new Set([externalCode, ...equivalentBarcodes(externalCode).sort((a, b) => a.length - b.length)]),
-  ].slice(0, 2).flatMap((candidate) => [
+  ].slice(0, 2)
+  const equivalentCodes = equivalentBarcodes(code)
+  const nonFoodLookup = lookupNonFood(candidates, equivalentCodes)
+  const endpoints = candidates.flatMap((candidate) => [
     `https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(candidate)}.json?fields=${fields}`,
     `https://ru.openfoodfacts.org/api/v2/product/${encodeURIComponent(candidate)}.json?fields=${fields}`,
   ])
@@ -1053,7 +1084,7 @@ export async function lookupBarcodeWithCache(userState, rawCode) {
       if (data?.status === 0) checkedCatalog = true
       if (!data?.product) continue
       const reportedCode = String(data.product.code || data.code || '')
-      if (reportedCode && !equivalentBarcodes(code).includes(reportedCode)) continue
+      if (reportedCode && !equivalentCodes.includes(reportedCode)) continue
       fetchedProduct = data.product
       break
     } catch {
@@ -1062,6 +1093,8 @@ export async function lookupBarcodeWithCache(userState, rawCode) {
   }
 
   if (!fetchedProduct) {
+    const nonFood = await nonFoodLookup
+    if (nonFood) return { nonFood: { code, ...nonFood } }
     if (!checkedCatalog) throw new Error('Внешний каталог штрихкодов недоступен')
     return null
   }
@@ -1082,6 +1115,8 @@ export async function lookupBarcodeWithCache(userState, rawCode) {
   if (!name || catalogQualityIssue({
     name, kcalPer100: kcal100, proteinPer100: protein, fatPer100: fat, carbsPer100: carbs,
   })) {
+    const nonFood = await nonFoodLookup
+    if (nonFood) return { nonFood: { code, ...nonFood } }
     return { draft: { name, brand, kcalPer100: kcal100, proteinPer100: protein, fatPer100: fat, carbsPer100: carbs } }
   }
   const proteinPer100 = round1(protein)

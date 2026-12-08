@@ -109,7 +109,12 @@ export function pickPreferredModel(availableModels, currentModel, kind = 'text')
 
 function normalizeBaseUrl(url, fallback = 'https://positionapi.top/v1') {
   const raw = (url || fallback).trim().replace(/\/+$/, '')
+  if (/^https:\/\/positionapi\.top(?:\/check|\/v1\/(?:chat\/completions|responses|models))?$/i.test(raw)) return fallback
   return raw || fallback
+}
+
+export function getVisionFallbackKey() {
+  return (process.env.OPENAI_VISION_API_KEY || '').trim()
 }
 
 function normalizeCheckUrl(url, fallback = 'https://positionapi.top/check') {
@@ -642,6 +647,7 @@ async function singleChatRequest({ baseUrl, apiKey, model, messages, signal, tem
     })
   let res = await fetch(`${baseUrl}/chat/completions`, {
     method: 'POST',
+    redirect: 'error',
     headers: {
       'Content-Type': 'application/json',
       Accept: 'application/json',
@@ -656,6 +662,7 @@ async function singleChatRequest({ baseUrl, apiKey, model, messages, signal, tem
   if (res.status === 400 && /temperature/i.test(raw)) {
     res = await fetch(`${baseUrl}/chat/completions`, {
       method: 'POST',
+      redirect: 'error',
       headers: {
         'Content-Type': 'application/json',
         Accept: 'application/json',
@@ -790,7 +797,8 @@ export async function callPositionChatCompletion({
 }) {
   const apiKey = (aiConfig.apiKey || '').trim()
   const baseUrl = normalizeBaseUrl(aiConfig.baseUrl)
-  if (!apiKey) {
+  const fallbackKey = kind === 'vision' ? getVisionFallbackKey() : ''
+  if (!apiKey && !fallbackKey) {
     throw new Error('API-ключ не настроен')
   }
 
@@ -817,20 +825,26 @@ export async function callPositionChatCompletion({
       ...dynamicExtras,
     ]),
   ).slice(0, kind === 'vision' ? 3 : 4)
-  const runCandidate = async (candidateModel, signal) => {
-    const completion = await singleChatRequest({ baseUrl, apiKey, model: candidateModel, signal, messages })
-    return parse ? { ...completion, parsed: parse(completion.text) } : completion
+  const candidates = (apiKey ? (fallbackKey ? fallbackCandidates.slice(0, 1) : fallbackCandidates) : [])
+    .map((candidateModel) => ({ baseUrl, apiKey, model: candidateModel, direct: false }))
+  if (fallbackKey) candidates.push({ baseUrl: 'https://api.openai.com/v1', apiKey: fallbackKey, model: 'gpt-5.4-mini', temperature: null, direct: true })
+  const runCandidate = async (candidate, signal) => {
+    const completion = await singleChatRequest({ ...candidate, signal, messages })
+    const output = candidate.direct ? { ...completion, model: `OpenAI · ${completion.model}`, usage: {} } : completion
+    return parse ? { ...output, parsed: parse(completion.text) } : output
   }
 
   return runWithAiQueueSlot(
     async () => {
       let lastError = null
       let retriedRateLimit = false
+      const attempts = []
       const deadline = Date.now() + (kind === 'vision' ? VISION_TIMEOUT_MS : COMPLETION_TIMEOUT_MS)
-      for (const [attempt, candidateModel] of fallbackCandidates.entries()) {
+      for (const [attempt, candidate] of candidates.entries()) {
+        const candidateModel = candidate.direct ? `OpenAI · ${candidate.model}` : candidate.model
         const remaining = deadline - Date.now()
         if (remaining <= 0) break
-        const remainingModels = fallbackCandidates.length - attempt - 1
+        const remainingModels = candidates.length - attempt - 1
         // При разборе фото оставляем часть общего лимита каждой резервной модели.
         const reserve = kind === 'vision' && remainingModels > 0
           ? remainingModels * Math.min(VISION_FALLBACK_RESERVE_MS, Math.floor(remaining / (remainingModels + 1)))
@@ -839,11 +853,12 @@ export async function callPositionChatCompletion({
         const signal = AbortSignal.timeout(timeoutMs)
         const startedAt = Date.now()
         try {
-          return await runCandidate(candidateModel, signal)
+          return await runCandidate(candidate, signal)
         } catch (err) {
           const msg = String(err?.message || '')
           if (err.statusCode === 504 || signal.aborted || err.name === 'TimeoutError' || err.name === 'AbortError' || /aborted|timeout/i.test(msg)) {
-            lastError = Object.assign(new Error('PositionAPI не ответил вовремя.'), {
+            attempts.push(`${candidateModel}: тайм-аут`)
+            lastError = Object.assign(new Error('Модель не ответила вовремя.'), {
               statusCode: 504,
               isTimeout: true,
               latencyMs: err.latencyMs ?? Date.now() - startedAt,
@@ -851,14 +866,16 @@ export async function callPositionChatCompletion({
             })
             continue
           }
-          lastError = Object.assign(err, { model: candidateModel })
+          attempts.push(`${candidateModel}: ${err.statusCode ? `HTTP ${err.statusCode}` : 'некорректный ответ или сбой сети'}`)
+          lastError = Object.assign(err, { model: candidateModel, provider: candidate.direct ? 'openai' : 'positionapi' })
+          if (candidates[attempt + 1]?.direct) continue
           if (err.statusCode === 429) {
             err.isRateLimit = true
             if (!retriedRateLimit && deadline - Date.now() > 5000) {
               retriedRateLimit = true
               await new Promise((r) => setTimeout(r, 900))
               try {
-                return await runCandidate(candidateModel, AbortSignal.timeout(Math.min(deadline - Date.now(), FIRST_ATTEMPT_MS)))
+                return await runCandidate(candidate, AbortSignal.timeout(Math.max(1, Math.min(deadline - Date.now(), FIRST_ATTEMPT_MS))))
               } catch (retryErr) {
                 lastError = retryErr
                 if (retryErr.statusCode === 429) retryErr.isRateLimit = true
@@ -873,7 +890,7 @@ export async function callPositionChatCompletion({
           if (err.statusCode && !retryableCodes.has(err.statusCode)) throw err
         }
       }
-      throw lastError || new Error('Не удалось выполнить запрос к модели')
+      throw Object.assign(lastError || new Error('Не удалось выполнить запрос к модели'), { attempts })
     },
     {
       timeoutMs: 120000,

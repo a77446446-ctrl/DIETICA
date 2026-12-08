@@ -18,7 +18,10 @@ export async function transcribeWithWhisper(serviceUrl, { audioBase64, format })
     throw Object.assign(new Error('Не удалось прочитать запись. Продиктуйте фразу ещё раз.'), { statusCode: 400 })
   }
   const url = new URL('/asr', serviceUrl)
-  url.search = new URLSearchParams({ language: 'ru', output: 'json', vad_filter: 'true' }).toString()
+  url.search = new URLSearchParams({
+    language: 'ru', output: 'json', vad_filter: 'true',
+    initial_prompt: 'Запись в дневник питания. Русские названия блюд, способы приготовления, вес порции в граммах и количество штук.',
+  }).toString()
   const form = new FormData()
   form.append('audio_file', new Blob([audio], { type: mimeType }), `voice.${format}`)
   const signal = AbortSignal.timeout(25000)
@@ -42,7 +45,7 @@ export async function transcribeWithWhisper(serviceUrl, { audioBase64, format })
     if (error.statusCode === 400) throw error
     throw Object.assign(
       new Error(signal.aborted ? 'Распознавание речи заняло слишком много времени. Повторите короткую фразу.' : 'Сервис распознавания речи сейчас недоступен. Попробуйте ещё раз или введите блюдо текстом.'),
-      { statusCode: signal.aborted ? 504 : 503 },
+      { statusCode: signal.aborted ? 504 : 503, latencyMs: Date.now() - startedAt },
     )
   }
 }

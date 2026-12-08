@@ -129,8 +129,12 @@ function compressImageDataUrl(source: HTMLVideoElement | HTMLImageElement, maxSi
 function blobToDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
-    reader.onload = () => resolve(String(reader.result || ''))
-    reader.onerror = () => reject(new Error('Не удалось прочитать аудиозапись'))
+    const timer = window.setTimeout(() => reader.abort(), 4000)
+    reader.onloadend = () => {
+      window.clearTimeout(timer)
+      if (typeof reader.result === 'string') resolve(reader.result)
+      else reject(new Error('Не удалось прочитать аудиозапись'))
+    }
     reader.readAsDataURL(blob)
   })
 }
@@ -186,26 +190,23 @@ async function encodeAudioBlobForTranscribe(blob: Blob): Promise<{ audioBase64: 
   const AudioCtx = window.AudioContext || (window as any).webkitAudioContext
   if (AudioCtx) {
     let ctx: AudioContext | null = null
+    let timer: number | undefined
     try {
       ctx = new AudioCtx()
-      const arrayBuffer = await blob.arrayBuffer()
       const decoded = await Promise.race([
-        ctx.decodeAudioData(arrayBuffer.slice(0)),
-        new Promise<never>((_, reject) => window.setTimeout(() => reject(new Error('decode_timeout')), 5000)),
+        blob.arrayBuffer().then((bytes) => ctx!.decodeAudioData(bytes)),
+        new Promise<never>((_, reject) => { timer = window.setTimeout(() => reject(new Error('Не удалось декодировать запись')), 3500) }),
       ])
       return { audioBase64: encodeMono16kWavBase64(decoded), format: 'wav' }
     } catch {
       // Если браузер не декодировал формат, отправим исходный контейнер
     } finally {
-      try {
-        await ctx?.close()
-      } catch {
-        // ignore
-      }
+      window.clearTimeout(timer)
+      void ctx?.close().catch(() => {})
     }
   }
   const dataUrl = await blobToDataUrl(blob)
-  const base64 = dataUrl.replace(/^data:[^;]+;base64,/i, '')
+  const base64 = dataUrl.slice(dataUrl.indexOf(',') + 1)
   const mime = (blob.type || '').toLowerCase()
   const format = mime.includes('mp4') || mime.includes('m4a')
     ? 'mp4'
@@ -334,6 +335,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     savedToCatalog?: boolean
   } | null>(null)
   const [barcodeMissingCode, setBarcodeMissingCode] = useState('')
+  const [barcodeNonFood, setBarcodeNonFood] = useState<{ code: string; name: string; brand: string; source: string } | null>(null)
   const [barcodeDraftReason, setBarcodeDraftReason] = useState('')
   const [readingLabel, setReadingLabel] = useState(false)
   const labelFileRef = useRef<HTMLInputElement>(null)
@@ -362,12 +364,14 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
   const voiceUploadRef = useRef<AbortController | null>(null)
   const silenceTimerRef = useRef<number | null>(null)
   const voiceMaxTimerRef = useRef<number | null>(null)
+  const voiceStopTimerRef = useRef<number | null>(null)
   const voiceAbortRef = useRef(false)
   const audioCtxRef = useRef<AudioContext | null>(null)
   const audioStreamRef = useRef<MediaStream | null>(null)
   const audioRafRef = useRef<number | null>(null)
   const speechBurstUntilRef = useRef<number>(0)
   const serverVoiceAvailable = aiStatus.voiceConfigured ?? aiStatus.configured
+  const photoAvailable = aiStatus.photoConfigured ?? aiStatus.configured
 
   useEffect(() => {
     const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
@@ -473,6 +477,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     setClarifyInput('')
     setLastQueryText('')
     setBarcodeMissingCode('')
+    setBarcodeNonFood(null)
     setReadingLabel(false)
     setBarcodeInput('')
     setBarcodeSaved(false)
@@ -557,13 +562,13 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
   }, [])
 
   useEffect(() => {
-    if (open && (mode === 'barcode' || (mode === 'camera' && aiStatus.configured && !capturedImage))) {
+    if (open && (mode === 'barcode' || (mode === 'camera' && photoAvailable && !capturedImage))) {
       void startCamera()
     } else {
       stopCamera()
     }
     return () => stopCamera()
-  }, [open, mode, initialMode, facingMode, capturedImage, aiStatus.configured])
+  }, [open, mode, initialMode, facingMode, capturedImage, photoAvailable])
 
   const stopCamera = () => {
     cameraEpoch.current++
@@ -676,7 +681,13 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
   const stopListening = (abort = false) => {
     voicePermissionRef.current?.abort()
     voicePermissionRef.current = null
-    if (abort) voiceUploadRef.current?.abort()
+    if (abort) {
+      voiceUploadRef.current?.abort()
+      voiceUploadRef.current = null
+      setTranscribingVoice(false)
+      if (voiceStopTimerRef.current !== null) window.clearTimeout(voiceStopTimerRef.current)
+      voiceStopTimerRef.current = null
+    }
     clearVoiceSilenceTimer()
     voiceAbortRef.current = abort
     try {
@@ -685,7 +696,14 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
         if (abort) mediaRecorderRef.current = null
         if (recorder.state !== 'inactive') {
           recorder.stop()
-          if (!abort) return
+          if (!abort) {
+            voiceStopTimerRef.current = window.setTimeout(() => {
+              if (mediaRecorderRef.current !== recorder) return
+              stopListening(true)
+              setErrorMsg('MAX не завершил запись. Попробуйте ещё раз или введите блюдо текстом.')
+            }, 2000)
+            return
+          }
         } else {
           mediaRecorderRef.current = null
         }
@@ -812,11 +830,14 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
         setErrorMsg('Не удалось записать голос. Попробуйте ещё раз или введите блюдо текстом.')
       }
       recorder.onstop = async () => {
-        if (mediaRecorderRef.current === recorder) mediaRecorderRef.current = null
+        for (const track of activeStream.getTracks()) track.stop()
+        if (mediaRecorderRef.current !== recorder) return
+        if (voiceStopTimerRef.current !== null) window.clearTimeout(voiceStopTimerRef.current)
+        voiceStopTimerRef.current = null
+        mediaRecorderRef.current = null
         clearVoiceSilenceTimer()
         setListeningTarget(null)
         stopAudioMeter()
-        for (const track of activeStream.getTracks()) track.stop()
         if (voiceAbortRef.current || recordEpoch !== analysisEpoch.current) return
         const blob = new Blob(chunks, { type: recorder.mimeType || chosenMime || 'audio/webm' })
         if (blob.size < 400) {
@@ -827,12 +848,13 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
         setErrorMsg('')
         const upload = new AbortController()
         voiceUploadRef.current = upload
+        const timeout = window.setTimeout(() => upload.abort(new Error('Распознавание речи заняло слишком много времени. Повторите короткую фразу или введите блюдо текстом.')), 36000)
         try {
           const encoded = await encodeAudioBlobForTranscribe(blob)
-          if (upload.signal.aborted || recordEpoch !== analysisEpoch.current) return
-          const signal = AbortSignal.any([upload.signal, AbortSignal.timeout(32000)])
-          const { text } = await api.transcribeAudio(encoded, signal)
-          if (recordEpoch !== analysisEpoch.current) return
+          if (voiceUploadRef.current !== upload || recordEpoch !== analysisEpoch.current) return
+          if (upload.signal.aborted) throw upload.signal.reason
+          const { text } = await api.transcribeAudio(encoded, upload.signal)
+          if (voiceUploadRef.current !== upload || recordEpoch !== analysisEpoch.current) return
           const spoken = (text || '').trim()
           if (!spoken) {
             setErrorMsg('Не удалось расслышать фразу. Попробуйте сказать ближе к микрофону или введите текстом.')
@@ -846,12 +868,16 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
             void handleClarifySubmit(spoken)
           }
         } catch (err) {
-          if (recordEpoch !== analysisEpoch.current) return
-          const raw = err instanceof Error ? err.message : ''
+          if (voiceUploadRef.current !== upload || recordEpoch !== analysisEpoch.current) return
+          const cause = upload.signal.aborted ? upload.signal.reason : err
+          const raw = cause instanceof Error ? cause.message : ''
           setErrorMsg(raw || 'Не удалось расшифровать голос. Попробуйте ещё раз или введите блюдо текстом.')
         } finally {
-          if (voiceUploadRef.current === upload) voiceUploadRef.current = null
-          if (recordEpoch === analysisEpoch.current) setTranscribingVoice(false)
+          window.clearTimeout(timeout)
+          if (voiceUploadRef.current === upload) {
+            voiceUploadRef.current = null
+            setTranscribingVoice(false)
+          }
         }
       }
 
@@ -1136,7 +1162,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     const sourceKind: DiaryEntry['source'] = imageToSend ? 'camera' : opts.textSource ?? (mode === 'voice' ? 'voice' : 'text')
 
     const continueAi = opts.isClarification && result && aiStatus.configured
-    const useAi = !opts.catalogOnly && Boolean(opts.forceAi || continueAi || (aiStatus.configured && imageToSend))
+    const useAi = !opts.catalogOnly && Boolean(opts.forceAi || continueAi || (photoAvailable && imageToSend))
     if (!opts.isClarification || !useAi) {
       setLastQueryText(queryText)
     }
@@ -1495,11 +1521,16 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     setSaveError('')
     setBarcodeMissingCode('')
     setReadingLabel(false)
+    setBarcodeNonFood(null)
     setLoading(true)
     setErrorMsg('')
     try {
       const res = await api.lookupBarcode(code)
       if (request !== analysisEpoch.current) return
+      if (res.nonFood) {
+        setBarcodeNonFood(res.nonFood)
+        return
+      }
       const { product } = res
       if (!product) {
         openBarcodeDraft(code, 'В каталоге есть неполная карточка. Дополните данные с упаковки.', res.draft)
@@ -1929,6 +1960,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     setSaveError('')
     setBarcodeProduct(null)
     setBarcodeMissingCode('')
+    setBarcodeNonFood(null)
     setReadingLabel(false)
     setBarcodeSaved(false)
     setResult(draft?.result ?? null)
@@ -2027,21 +2059,21 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
             <div className="assistant-modes" role="group" aria-label="Способ добавления">
               <button
                 type="button"
-                onClick={() => switchMode('camera')}
-                aria-pressed={mode === 'camera'}
-                className={`chip ${mode === 'camera' ? 'active' : ''}`}
-              >
-                <KaloriumIcon name="foto-edy" className="w-4 h-4" variant={mode === 'camera' ? 'on-accent' : 'default'} />
-                <span>Фото еды</span>
-              </button>
-              <button
-                type="button"
                 onClick={() => switchMode('voice')}
                 aria-pressed={mode === 'voice'}
                 className={`chip ${mode === 'voice' ? 'active' : ''}`}
               >
                 <KaloriumIcon name="golos" className="w-4 h-4" variant={mode === 'voice' ? 'on-accent' : 'default'} />
-                <span>Голос и текст</span>
+                <span>Голос</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => switchMode('camera')}
+                aria-pressed={mode === 'camera'}
+                className={`chip ${mode === 'camera' ? 'active' : ''}`}
+              >
+                <KaloriumIcon name="foto-edy" className="w-4 h-4" variant={mode === 'camera' ? 'on-accent' : 'default'} />
+                <span>Фото</span>
               </button>
               <button
                 type="button"
@@ -2050,7 +2082,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                 className={`chip ${mode === 'barcode' ? 'active' : ''}`}
               >
                 <KaloriumIcon name="shtrihkod" className="w-4 h-4" variant={mode === 'barcode' ? 'on-accent' : 'default'} />
-                <span>Штрихкод и QR</span>
+                <span>Штрихкод</span>
               </button>
             </div>
 
@@ -2084,7 +2116,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
           {/* РЕЖИМ КАМЕРА / ФОТО */}
           {mode === 'camera' && showInput && (
             <div className={`space-y-3 ${loading ? 'assistant-locked' : ''}`} inert={loading}>
-              {!aiStatus.configured ? (
+              {!photoAvailable ? (
                 <>
                   <div className="scan-stage p-6 text-center space-y-3">
                     <div className="w-12 h-12 mx-auto rounded-2xl bg-[var(--input-bg)] border border-[var(--glass-border)] grid place-items-center">
@@ -2272,8 +2304,9 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
 
                 {!loading && (
                   transcribingVoice ? (
-                    <div className="text-sm font-bold text-[var(--accent-ink)]" role="status">
-                      Расшифровываем вашу речь…
+                    <div className="space-y-2">
+                      <p className="text-sm font-bold text-[var(--accent-ink)]" role="status">Расшифровываем вашу речь…</p>
+                      <button type="button" className="chip" onClick={() => stopListening(true)}>Отменить диктовку</button>
                     </div>
                   ) : mainListening ? (
                     <div className="text-sm font-bold text-[var(--accent-ink)]" role="status">
@@ -2361,6 +2394,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
           {/* РЕЖИМ ШТРИХКОД */}
           {mode === 'barcode' && (
             <div className="space-y-3">
+              {(!barcodeProduct && !barcodeMissingCode && !barcodeNonFood || cameraActive || cameraOpening) && (
               <div
                 className={`scan-stage barcode-stage ${cameraActive ? 'is-live' : ''}`}
                 onClick={cameraActive ? refocusCamera : undefined}
@@ -2377,20 +2411,22 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                   <div className="barcode-camera-message" role="status">
                     <KaloriumIcon name="shtrihkod" className="w-7 h-7" />
                     <p>{loading ? 'Ищем товар по коду…' : readingBarcode ? 'Считываем код…' : cameraOpening ? 'Включаем камеру…'
-                      : cameraError || (barcodeProduct || barcodeMissingCode ? 'Код считан' : 'Отсканируйте код с упаковки')}</p>
+                      : cameraError || 'Отсканируйте код с упаковки'}</p>
                   </div>
                 )}
               </div>
+              )}
               <div className="flex flex-wrap gap-2">
                 {!cameraActive && !cameraOpening && (
                   <button type="button" className="chip" disabled={loading || readingBarcode} onClick={() => {
                     setBarcodeProduct(null)
                     setBarcodeMissingCode('')
+                    setBarcodeNonFood(null)
                     setBarcodeSaved(false)
                     setErrorMsg('')
                     void startCamera()
                   }}>
-                    {barcodeProduct || barcodeMissingCode ? 'Сканировать другой код' : 'Включить камеру'}
+                    {barcodeProduct || barcodeMissingCode || barcodeNonFood ? 'Сканировать другой код' : 'Включить камеру'}
                   </button>
                 )}
                 <button type="button" className="chip" disabled={loading || readingBarcode} onClick={() => barcodeFileRef.current?.click()}>
@@ -2431,15 +2467,23 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                 </button>
               </div>
 
+              {barcodeNonFood && !readingBarcode && (
+                <div role="status" className="barcode-match rounded-2xl p-4 border border-[var(--glass-border-hover)] bg-[var(--input-bg)] space-y-1">
+                  <p className="text-xs text-[var(--text-secondary)]">Непищевой товар · <span className="mono">{barcodeNonFood.code}</span></p>
+                  <p className="font-bold text-[var(--text-primary)]">{barcodeNonFood.name}{barcodeNonFood.brand ? ` · ${barcodeNonFood.brand}` : ''}</p>
+                  <p className="text-xs text-[var(--text-muted)]">{barcodeNonFood.source}</p>
+                </div>
+              )}
               {barcodeMissingCode && !barcodeProduct && !readingBarcode && (
                 <form
                   onSubmit={handleSaveMissingBarcode}
-                  className="rounded-2xl p-4 border border-[var(--glass-border-hover)] bg-[var(--input-bg)] space-y-3"
+                  className="barcode-draft rounded-2xl p-4 border border-[var(--glass-border-hover)] bg-[var(--input-bg)] space-y-3"
                 >
                   <div className="text-xs font-bold text-[var(--text-primary)]">
+                    <span className="mono block mb-1">{barcodeMissingCode}</span>
                     {barcodeDraftReason}
                   </div>
-                  {aiStatus.configured && (
+                  {photoAvailable && (
                     <div className="flex flex-wrap gap-2">
                       <input ref={labelFileRef} type="file" accept="image/*" capture="environment" className="hidden"
                         onChange={(event) => {

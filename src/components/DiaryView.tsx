@@ -134,7 +134,6 @@ export const DiaryView: React.FC<DiaryViewProps> = ({
   const remainingKcal = hasGoal ? effectiveGoal - totals.kcal : 0
   const overKcal = Math.max(0, -remainingKcal)
   const isOver = overKcal > 0
-  const kcalPercent = Math.round((totals.kcal / Math.max(1, effectiveGoal)) * 100)
   const isCriticalOver = overKcal > 500
 
   const quickTips = buildLocalRecommendations(profile, targets, totals, waterMl, effectiveGoal, dayEntries)
@@ -319,15 +318,15 @@ export const DiaryView: React.FC<DiaryViewProps> = ({
                   </div>
                   <div className="pillar-val mono">{effectiveGoal.toLocaleString('ru-RU')}</div>
                 </div>
-                <div className="pillar hero-goal-percent">
-                  <div className="pillar-label">Выполнено</div>
+                <div className="pillar">
+                  <div className="pillar-label">{isOver ? 'Сверх цели' : 'Осталось'}</div>
                   <div
                     className="pillar-val mono"
                     style={{
                       color: isCriticalOver ? 'var(--c-danger)' : isOver ? 'var(--c-warn)' : 'var(--accent-ink)',
                     }}
                   >
-                    {kcalPercent}%
+                    {Math.abs(remainingKcal).toLocaleString('ru-RU')}
                   </div>
                 </div>
               </div> : <button type="button" className="chip hero-set-goal" onClick={onGoToSettings}>Указать дневную цель</button>}
