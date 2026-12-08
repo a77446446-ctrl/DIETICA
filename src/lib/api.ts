@@ -7,7 +7,9 @@ import type {
   AuthSessionState,
   DiaryEntry,
   FoodCatalogSearchResponse,
+  FoodAnalysisMode,
   FoodItem,
+  FoodLabelDraft,
   IconKey,
   MealType,
   MaxSettings,
@@ -41,7 +43,7 @@ async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
 
   const method = (options.method || 'GET').toUpperCase()
   const canRetryNetwork =
-    method === 'GET' || url === '/api/ai/analyze-food-jobs' || url === '/api/ai/transcribe'
+    method === 'GET' || url === '/api/ai/analyze-food-jobs'
 
   let res: Response
   let text: string
@@ -54,7 +56,7 @@ async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
     } catch (error) {
       if (options.signal?.aborted) {
         if (options.signal.reason?.name === 'TimeoutError') {
-          throw new Error('Сервер не ответил за 8 секунд. Повторите попытку.')
+          throw new Error('Сервер не ответил вовремя. Повторите попытку.')
         }
         throw error
       }
@@ -226,7 +228,7 @@ export const api = {
 
   lookupBarcode: (code: string) =>
     request<{
-      product: {
+      product?: {
         code: string
         foodId?: string
         name: string
@@ -244,9 +246,16 @@ export const api = {
         fromCatalog?: boolean
         savedToCatalog?: boolean
       }
+      draft?: FoodLabelDraft
       catalogTotal?: number
       communityCount?: number
     }>(`/api/barcode/${encodeURIComponent(code)}`),
+
+  readFoodLabel: (imageBase64: string) =>
+    request<{ draft: FoodLabelDraft }>('/api/ai/read-food-label', {
+      method: 'POST',
+      body: JSON.stringify({ imageBase64 }),
+    }),
 
   analyzeFood: (payload: {
     imageBase64?: string
@@ -273,7 +282,7 @@ export const api = {
   startAiFoodJob: (payload: {
     imageBase64?: string
     text?: string
-    mode?: 'camera' | 'voice'
+    mode?: FoodAnalysisMode
     history?: Array<{ role: 'user' | 'assistant'; text?: string; imageBase64?: string }>
     currentItems?: Array<{
       foodId?: string
@@ -304,10 +313,11 @@ export const api = {
       method: 'DELETE',
     }),
 
-  transcribeAudio: (payload: { audioBase64: string; format: string }) =>
+  transcribeAudio: (payload: { audioBase64: string; format: string }, signal?: AbortSignal) =>
     request<{ text: string }>('/api/ai/transcribe', {
       method: 'POST',
       body: JSON.stringify(payload),
+      signal,
     }),
 
   getAiRecommendations: (payload: Record<string, unknown>) =>

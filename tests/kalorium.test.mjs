@@ -578,6 +578,81 @@ test('Серверный каталог ищет среди тысяч това�
   assert.equal(matched.result.items[0].grams, 180)
 })
 
+test('Неизвестный штрихкод, недоступный справочник и неполная этикетка различаются', async (t) => {
+  const providerFetch = globalThis.fetch
+  const unknownCode = '4024528085017'
+  const partialCode = '4024528085093'
+  let outage = false
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const target = new URL(url)
+    if (target.hostname.endsWith('.openfoodfacts.org')) {
+      if (outage) return new Response(null, { status: 503 })
+      if (target.pathname.includes(partialCode)) {
+        return Response.json({ product: { code: partialCode, product_name_ru: 'Тестовое печенье', nutriments: { 'energy-kcal_100g': 410 } } })
+      }
+      return Response.json({ status: 0 }, { status: 404 })
+    }
+    if (target.pathname.endsWith('/chat/completions')) {
+      return completion('gpt-5.4-mini', { isFood: true, name: 'Тестовое печенье', brand: '', kcalPer100: 410, proteinPer100: 7, fatPer100: null, carbsPer100: 63 })
+    }
+    return providerFetch(url, init)
+  })
+
+  const headers = { cookie: userCookie }
+  const missing = await request('GET', `/api/barcode/${unknownCode}`, undefined, headers)
+  assert.equal(missing.status, 404)
+  assert.equal(missing.result.code, 'BARCODE_NOT_FOUND')
+  const partial = await request('GET', `/api/barcode/${partialCode}`, undefined, headers)
+  assert.equal(partial.status, 200)
+  assert.equal(partial.result.product, undefined)
+  assert.equal(partial.result.draft.kcalPer100, 410)
+  assert.equal(partial.result.draft.fatPer100, null)
+  outage = true
+  const unavailable = await request('GET', `/api/barcode/${unknownCode}`, undefined, headers)
+  assert.equal(unavailable.status, 502)
+  assert.equal(unavailable.result.code, 'BARCODE_UNAVAILABLE')
+  const label = await request('POST', '/api/ai/read-food-label', { imageBase64: 'data:image/jpeg;base64,AAAA' }, headers)
+  assert.equal(label.status, 200)
+  assert.equal(label.result.draft.fatPer100, null)
+  const save = await request('POST', '/api/foods/contribute', { ...label.result.draft, barcode: partialCode, source: 'barcode' }, headers)
+  assert.equal(save.status, 400)
+})
+
+test('Запись русской речи идёт во внутренний сервис и возвращает редактируемый текст', async (t) => {
+  const original = process.env.WHISPER_ASR_URL
+  process.env.WHISPER_ASR_URL = 'http://speech:9000'
+  t.after(() => {
+    if (original === undefined) delete process.env.WHISPER_ASR_URL
+    else process.env.WHISPER_ASR_URL = original
+  })
+  const providerFetch = globalThis.fetch
+  let unavailable = false
+  let calls = 0
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const target = new URL(url)
+    if (target.hostname !== 'speech') return providerFetch(url, init)
+    calls++
+    assert.equal(target.pathname, '/asr')
+    assert.equal(target.searchParams.get('language'), 'ru')
+    assert.equal(target.searchParams.get('vad_filter'), 'true')
+    assert.equal(init.body.get('audio_file').type, 'audio/webm')
+    assert.equal(init.headers, undefined)
+    return unavailable ? new Response(null, { status: 503 }) : Response.json({ text: ' Два яйца и чай. ' })
+  })
+  const headers = { cookie: userCookie }
+  const payload = { audioBase64: Buffer.alloc(100, 1).toString('base64'), format: 'webm' }
+  const result = await request('POST', '/api/ai/transcribe', payload, headers)
+  assert.equal(result.status, 200)
+  assert.equal(result.result.text, 'Два яйца и чай.')
+  const invalid = await request('POST', '/api/ai/transcribe', { ...payload, format: 'zip' }, headers)
+  assert.equal(invalid.status, 400)
+  assert.equal(calls, 1)
+  unavailable = true
+  const failure = await request('POST', '/api/ai/transcribe', payload, headers)
+  assert.equal(failure.status, 503)
+  assert.equal(failure.result.code, 'VOICE_TRANSCRIBE_FAILED')
+})
+
 test('Анализ фото сверяет КБЖУ с эталонной базой и кэширует повторную картинку', async () => {
   await saveAppSettingsMutate(async (current) => ({
     ...current,
@@ -661,6 +736,22 @@ test('Тайм-аут анализа фото оставляет время ре
 
   fetchMock.mock.mockImplementation(async () => new Response(null, { status: 504 }))
   await assert.rejects(callPositionChatCompletion(request), { statusCode: 504, isTimeout: true })
+})
+
+test('Фото пропускает текстовую модель и повторяет запрос после ответа без списка продуктов', async (t) => {
+  const { analyzeFoodWithPositionApi } = await import('../server/positionapi.mjs')
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
+    const sent = JSON.parse(body)
+    calls.push(sent.model)
+    return completion(sent.model, calls.length === 1 ? { message: 'Фото не прочитано' } : { items: [{ name: 'Шашлык', grams: 120 }] })
+  })
+  const result = await analyzeFoodWithPositionApi({
+    aiConfig: { apiKey: 'test-key', visionModel: 'deepseek-v4-flash' },
+    tokenStats: { availableModels: ['deepseek-v4-flash', 'gpt-5.4-mini', 'gemini-3.8-flash'] },
+  }, { imageBase64: 'data:image/jpeg;base64,AAAA' })
+  assert.deepEqual(calls, ['gpt-5.4-mini', 'gemini-3.8-flash'])
+  assert.equal(result.items[0].name, 'Шашлык')
 })
 
 test('Фото считает все группы рыбы и гарниры, сохраняя исходные названия для оценок', async () => {

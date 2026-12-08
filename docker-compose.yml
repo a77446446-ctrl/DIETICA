@@ -33,6 +33,18 @@ services:
       POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD}
     command: ["node", "server/migrate.mjs"]
 
+  speech:
+    image: onerahmet/openai-whisper-asr-webservice:v2.0.0
+    restart: unless-stopped
+    environment:
+      ASR_ENGINE: faster_whisper
+      ASR_MODEL: ${WHISPER_MODEL:-base}
+      ASR_MODEL_PATH: /data/whisper
+      MAX_PENDING_REQUESTS: 4
+      MAX_UPLOAD_SIZE_MB: 5
+    volumes:
+      - dietica_whisper_models:/data/whisper
+
   app:
     build:
       context: .
@@ -56,6 +68,7 @@ services:
       SETUP_TOKEN: ${SETUP_TOKEN}
       DIETICA_MAX_MODE: ${DIETICA_MAX_MODE:-1}
       KALORIUM_APP_PASSWORD: ${KALORIUM_APP_PASSWORD:-}
+      WHISPER_ASR_URL: http://speech:9000
     expose:
       - "3001"
     healthcheck:
@@ -67,3 +80,4 @@ services:
 
 volumes:
   dietica_pg_data:
+  dietica_whisper_models:

@@ -58,6 +58,7 @@ import {
   getAiQueuePosition,
   getAiQueueStatus,
   pickPreferredModel,
+  readFoodLabelWithPositionApi,
   transcribeAudioWithPositionApi,
 } from './positionapi.mjs'
 import {
@@ -74,6 +75,7 @@ import {
   searchCatalog,
 } from './catalog.mjs'
 import { getFoodReference } from './food-references.mjs'
+import { getSpeechServiceUrl, transcribeWithWhisper } from './speech.mjs'
 import {
   adminMaxConfig,
   inspectMaxBot,
@@ -1043,14 +1045,34 @@ async function handleApi(req, res, urlObj) {
     try {
       const found = await lookupBarcodeWithCache(userState, code)
       if (!found) {
-        return sendJson(res, 404, { error: 'Штрихкод не найден в базе. Добавьте товар вручную — он сразу попадёт в общий каталог.', code: 'BARCODE_NOT_FOUND' })
+        return sendJson(res, 404, { error: 'Товар с этим кодом не найден в пищевых каталогах.', code: 'BARCODE_NOT_FOUND' })
       }
       return sendJson(res, 200, {
         ...found,
         ...(await getCatalogCounts(userState)),
       })
     } catch {
-      return sendJson(res, 502, { error: 'Не удалось связаться с базой штрихкодов' })
+      return sendJson(res, 502, { error: 'Внешний каталог штрихкодов сейчас недоступен.', code: 'BARCODE_UNAVAILABLE' })
+    }
+  }
+
+  if (pathname === '/api/ai/read-food-label' && method === 'POST') {
+    const body = await readJsonBody(req)
+    if (typeof body?.imageBase64 !== 'string' || !/^data:image\/(?:jpeg|png|webp);base64,[a-z0-9+/]+={0,2}$/i.test(body.imageBase64)) {
+      return sendJson(res, 400, { error: 'Выберите чёткое фото пищевой этикетки.' })
+    }
+    if (settings.aiConfig.aiEnabled === false || !settings.aiConfig.apiKey?.trim()) {
+      return sendJson(res, 503, { error: 'Чтение этикетки по фото недоступно. Заполните данные с упаковки вручную.' })
+    }
+    try {
+      const { isFood, draft, providerUsage } = await readFoodLabelWithPositionApi(settings, body.imageBase64)
+      await saveAiUsage(settings, providerUsage)
+      if (isFood !== true || !Object.values(draft).some((value) => value !== null && value !== '')) {
+        return sendJson(res, 422, { error: isFood === false ? 'На снимке нет этикетки пищевого продукта.' : 'Этикетка не читается. Сфотографируйте название и таблицу КБЖУ крупнее.' })
+      }
+      return sendJson(res, 200, { draft })
+    } catch (error) {
+      return sendAiFailure(res, error)
     }
   }
 
@@ -1150,7 +1172,7 @@ async function handleApi(req, res, urlObj) {
     return {
       id: job.id,
       status: job.status,
-      mode: job.mode === 'voice' ? 'voice' : 'camera',
+      mode: job.mode === 'text' || job.mode === 'voice' ? job.mode : 'camera',
       queryText: job.queryText || '',
       imageBase64: includeImage ? job.imageBase64 : null,
       mealHint: job.mealHint || undefined,
@@ -1206,7 +1228,7 @@ async function handleApi(req, res, urlObj) {
     const hasCurrentItems = Array.isArray(body.currentItems) && body.currentItems.length > 0
     const isClarificationTurn = hasHistory || hasCurrentItems
     const queryText = String(body.text || '').trim()
-    const jobMode = body.mode === 'voice' || !hasImage ? 'voice' : 'camera'
+    const jobMode = hasImage ? 'camera' : body.mode === 'text' ? 'text' : 'voice'
 
     if (!hasImage && !isClarificationTurn) {
       const referenceMatch = matchTextWithFoodReferences(userState, queryText, body.mealHint)
@@ -1342,20 +1364,26 @@ async function handleApi(req, res, urlObj) {
         code: 'AI_DISABLED',
       })
     }
-    if (!settings.aiConfig.apiKey || !settings.aiConfig.apiKey.trim()) {
+    const speechServiceUrl = getSpeechServiceUrl()
+    if (!speechServiceUrl && !settings.aiConfig.apiKey?.trim()) {
       return sendJson(res, 400, {
         error: 'Ассистент сейчас временно недоступен, повторите попытку чуть позже.',
         code: 'NO_API_KEY',
       })
     }
     try {
-      const { text, providerUsage } = await transcribeAudioWithPositionApi(
-        { aiConfig: settings.aiConfig, tokenStats: settings.tokenStats },
-        { audioBase64, format },
-      )
+      const { text, providerUsage } = speechServiceUrl
+        ? await transcribeWithWhisper(speechServiceUrl, { audioBase64, format })
+        : await transcribeAudioWithPositionApi(
+          { aiConfig: settings.aiConfig, tokenStats: settings.tokenStats },
+          { audioBase64, format },
+        )
       await saveAiUsage(settings, providerUsage)
       return sendJson(res, 200, { text })
     } catch (err) {
+      if (speechServiceUrl) {
+        return sendJson(res, err.statusCode || 503, { error: err.message, code: 'VOICE_TRANSCRIBE_FAILED' })
+      }
       await saveAiUsage(settings, {
         tokens: {},
         meta: {

@@ -376,6 +376,14 @@ export async function contributeFoodToCatalog(input) {
   const defaultGrams = Math.max(1, Math.min(3000, Math.round(Number(input.defaultGrams) || 100)))
   const source = ['barcode', 'community', 'ai'].includes(input.source) ? input.source : 'community'
   if (source === 'ai') throw new Error('Для добавления результата ассистента нужен справочный источник')
+  if (source === 'barcode') {
+    const values = [input.kcalPer100, input.proteinPer100, input.fatPer100, input.carbsPer100]
+    if (!/^(?:\d{8}|\d{12,14})$/.test(barcode)
+      || values.some((value, i) => typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > (i === 0 ? 950 : 100))
+      || values.slice(1).reduce((sum, value) => sum + value, 0) > 100.5) {
+      throw new Error('Проверьте штрихкод и КБЖУ на 100 г по этикетке')
+    }
+  }
 
   const base = await getSharedCatalogIndex()
   const pool = await getPool()
@@ -405,7 +413,7 @@ export async function contributeFoodToCatalog(input) {
   }
 
   const nameKey = `${normalizeRuText(rawName)}|${normalizeRuText(brand)}`
-  const existingByName = base.byNameBrand.get(nameKey)
+  const existingByName = barcode ? null : base.byNameBrand.get(nameKey)
   if (existingByName) {
     return { item: existingByName, added: false }
   }
@@ -958,43 +966,60 @@ export async function lookupBarcodeWithCache(userState, rawCode) {
   }
 
   const externalCode = code.length === 14 && code.startsWith('0') ? code.slice(1) : code
+  const fields = 'code,product_name,product_name_ru,brands,stores,nutriments,image_front_small_url,serving_quantity'
   const endpoints = [
-    `https://ru.openfoodfacts.org/api/v2/product/${encodeURIComponent(externalCode)}.json?fields=product_name,product_name_ru,brands,stores,categories_tags,nutriments,image_front_small_url,serving_quantity`,
-    `https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(externalCode)}.json?fields=product_name,product_name_ru,brands,stores,categories_tags,nutriments,image_front_small_url,serving_quantity`,
-  ]
-
+    ...new Set([externalCode, ...equivalentBarcodes(externalCode).sort((a, b) => a.length - b.length)]),
+  ].slice(0, 2).flatMap((candidate) => [
+    `https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(candidate)}.json?fields=${fields}`,
+    `https://ru.openfoodfacts.org/api/v2/product/${encodeURIComponent(candidate)}.json?fields=${fields}`,
+  ])
   let fetchedProduct = null
+  let checkedCatalog = false
   for (const url of endpoints) {
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), 7000)
     try {
-      const r = await fetch(url, { signal: controller.signal, headers: { 'User-Agent': 'DIETICA/1.0' } })
+      const r = await fetch(url, { signal: AbortSignal.timeout(4500), headers: { 'User-Agent': 'DIETICA/1.0' } })
+      if (r.status === 404) {
+        checkedCatalog = true
+        continue
+      }
       if (!r.ok) continue
       const data = await r.json()
-      if (data?.product) {
-        fetchedProduct = data.product
-        break
-      }
+      if (data?.status === 0) checkedCatalog = true
+      if (!data?.product) continue
+      const reportedCode = String(data.product.code || data.code || '')
+      if (reportedCode && !equivalentBarcodes(code).includes(reportedCode)) continue
+      fetchedProduct = data.product
+      break
     } catch {
-      // Переходим к следующему зеркалу
-    } finally {
-      clearTimeout(timer)
+      // Пробуем следующий адрес справочника.
     }
   }
 
-  if (!fetchedProduct) return null
+  if (!fetchedProduct) {
+    if (!checkedCatalog) throw new Error('Внешний каталог штрихкодов недоступен')
+    return null
+  }
 
   const n = fetchedProduct.nutriments || {}
-  const kcal100 = Math.round(
-    Number(n['energy-kcal_100g'] ?? n['energy-kcal'] ?? (n.energy_100g ? Number(n.energy_100g) / 4.184 : 0)),
-  )
-  const name = String(fetchedProduct.product_name_ru || fetchedProduct.product_name || `Товар ${code}`).trim()
+  const numeric = (value, limit) => {
+    if (value === undefined || value === null || value === '') return null
+    const number = Number(value)
+    return Number.isFinite(number) && number >= 0 && number <= limit ? number : null
+  }
+  const kcal100 = numeric(n['energy-kcal_100g'] ?? (numeric(n.energy_100g, 4000) === null ? null : Number(n.energy_100g) / 4.184), 950)
+  const name = decodeHtmlEntities(fetchedProduct.product_name_ru || fetchedProduct.product_name).trim().slice(0, 140)
   const brand = String(fetchedProduct.brands || '').split(',')[0].trim()
   const stores = normalizeStoreList(fetchedProduct.stores)
-  const proteinPer100 = round1(n.proteins_100g ?? n.proteins)
-  const fatPer100 = round1(n.fat_100g ?? n.fat)
-  const carbsPer100 = round1(n.carbohydrates_100g ?? n.carbohydrates)
-  const fiberPer100 = round1(n.fiber_100g ?? n.fiber)
+  const protein = numeric(n.proteins_100g, 100)
+  const fat = numeric(n.fat_100g, 100)
+  const carbs = numeric(n.carbohydrates_100g, 100)
+  if (!name || [kcal100, protein, fat, carbs].includes(null) || protein + fat + carbs > 100.5) {
+    return { draft: { name, brand, kcalPer100: kcal100, proteinPer100: protein, fatPer100: fat, carbsPer100: carbs } }
+  }
+  const proteinPer100 = round1(protein)
+  const fatPer100 = round1(fat)
+  const carbsPer100 = round1(carbs)
+  const fiberPer100 = round1(n.fiber_100g)
   const defaultGrams = Math.round(Number(fetchedProduct.serving_quantity || 100)) || 100
 
   let savedItem = null
@@ -1006,7 +1031,7 @@ export async function lookupBarcodeWithCache(userState, rawCode) {
       barcode: code,
       category: 'Готовые блюда',
       iconKey: 'dish',
-      kcalPer100: Math.max(0, kcal100),
+      kcalPer100: Math.round(kcal100),
       proteinPer100,
       fatPer100,
       carbsPer100,
@@ -1030,7 +1055,7 @@ export async function lookupBarcodeWithCache(userState, rawCode) {
       category: savedItem?.category || 'Готовые блюда',
       iconKey: savedItem?.iconKey || 'dish',
       imageUrl: fetchedProduct.image_front_small_url || null,
-      kcalPer100: Math.max(0, kcal100),
+      kcalPer100: Math.round(kcal100),
       proteinPer100,
       fatPer100,
       carbsPer100,

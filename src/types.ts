@@ -169,6 +169,7 @@ export interface DailyTargets {
 }
 
 export interface AiPublicStatus {
+  voiceConfigured?: boolean
   configured: boolean
   aiEnabled?: boolean
   hasStoredKey?: boolean
@@ -295,10 +296,21 @@ export interface AnalyzeFoodResponse {
   allSegmentsMatched?: boolean
 }
 
+export type FoodAnalysisMode = 'camera' | 'voice' | 'text'
+
+export interface FoodLabelDraft {
+  name: string
+  brand: string
+  kcalPer100: number | null
+  proteinPer100: number | null
+  fatPer100: number | null
+  carbsPer100: number | null
+}
+
 export interface AiFoodJob {
   id: string
   status: 'queued' | 'processing' | 'completed' | 'failed'
-  mode: 'camera' | 'voice'
+  mode: FoodAnalysisMode
   queryText: string
   imageBase64?: string | null
   mealHint?: MealType

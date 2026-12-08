@@ -111,7 +111,7 @@ export function createInitialSettingsPayload() {
       baseUrl: 'https://positionapi.top/v1',
       checkUrl: 'https://positionapi.top/check',
       balanceApiUrl: '',
-      visionModel: 'gemini-3.8-flash',
+      visionModel: 'gpt-5.4-mini',
       textModel: 'gpt-5.4-mini',
       autoLog: true,
       autoLogConfidence: 0.72,

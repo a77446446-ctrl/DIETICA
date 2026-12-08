@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Loader2 } from 'lucide-react'
-import type { AiFoodJob, AppState, AuthSessionState, DiaryEntry, FoodItem, MealType, UserProfile } from '@/types'
+import type { AiFoodJob, AppState, AuthSessionState, DiaryEntry, FoodAnalysisMode, FoodItem, MealType, UserProfile } from '@/types'
 import { BUILTIN_FOODS } from '@/data/foods'
 import { api, SESSION_TIMEOUT_MS } from '@/lib/api'
 import { getMaxLaunchData } from '@/lib/max'
@@ -11,7 +11,6 @@ import { ProgressAndTipsView } from '@/components/ProgressAndTipsView'
 import { AdminPanelView } from '@/components/AdminPanelView'
 import { SettingsView } from '@/components/SettingsView'
 import { AiAssistantModal } from '@/components/AiAssistantModal'
-import { DockCaptureButton } from '@/components/DockCaptureButton'
 import { KaloriumIcon, KaloriumLogo } from '@/components/KaloriumIcons'
 
 type ActiveTab = 'diary' | 'database' | 'progress' | 'settings' | 'admin'
@@ -85,7 +84,7 @@ export function App() {
   const [toasts, setToasts] = useState<ToastItem[]>([])
 
   const [aiModalOpen, setAiModalOpen] = useState(false)
-  const [aiModalMode, setAiModalMode] = useState<'camera' | 'voice' | 'barcode'>('camera')
+  const [aiModalMode, setAiModalMode] = useState<FoodAnalysisMode | 'barcode'>('text')
   const [aiModalMeal, setAiModalMeal] = useState<MealType | undefined>(undefined)
   const [aiInitialQuery, setAiInitialQuery] = useState<string | undefined>(undefined)
   const [aiAutoVoice, setAiAutoVoice] = useState(false)
@@ -311,7 +310,7 @@ export function App() {
 
   const handleOpenAi = useCallback(
     (
-      mode: 'camera' | 'voice' | 'barcode',
+      mode: FoodAnalysisMode | 'barcode',
       mealHint?: MealType,
       initialQuery?: string,
       autoStartVoice = false,
@@ -330,7 +329,7 @@ export function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault()
-        handleOpenAi('voice')
+        handleOpenAi('text')
       }
     }
     window.addEventListener('keydown', onKeyDown)
@@ -341,7 +340,7 @@ export function App() {
     const query = omniText.trim()
     if (!query) return
     setOmniText('')
-    handleOpenAi('voice', undefined, query, false)
+    handleOpenAi('text', undefined, query)
   }
 
   const handleAddDiaryItems = async (
@@ -1050,7 +1049,9 @@ export function App() {
           {navItems[1].icon}
           <span>Продукты</span>
         </button>
-        <DockCaptureButton onPhoto={() => handleOpenAi('camera')} onVoice={() => handleOpenAi('voice', undefined, undefined, true)} />
+        <button type="button" className="dock-text-btn" onClick={() => handleOpenAi('text')} aria-label="Добавить еду текстом" title="Добавить еду текстом">
+          <KaloriumIcon name="vvod-teksta" className="w-7 h-7" variant="on-accent" />
+        </button>
         <button
           type="button"
           onClick={() => switchTab('progress')}

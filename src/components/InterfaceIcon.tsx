@@ -2,7 +2,7 @@ import { useId, type ReactNode } from 'react'
 import {
   Activity, ArrowLeft, ArrowRight, BookOpen, CalendarClock, Camera, ChartColumn, CheckCircle2, ChevronDown,
   CircuitBoard, Copy, Database, Download, Droplet, ExternalLink, Eye, EyeOff, FlaskConical, Heart, Lightbulb,
-  LogOut, MessageSquarePlus, Mic, MicOff, Moon, Pencil, Plus, Printer, RefreshCw, Save, ScanBarcode, Search,
+  Keyboard, LogOut, MessageSquarePlus, Mic, MicOff, Moon, Pencil, Plus, Printer, RefreshCw, Save, ScanBarcode, Search,
   Settings2, ShieldCheck, Sun, SwitchCamera, Target, Trash2, TrendingUp, TriangleAlert, Upload, Utensils, Weight, X,
 } from 'lucide-react'
 
@@ -12,6 +12,7 @@ const glyphs = {
   analizy: FlaskConical,
   'baza-produktov': Database,
   'vneshnyaya-ssylka': ExternalLink,
+  'vvod-teksta': Keyboard,
   'dinamika-vesa': TrendingUp,
   dnevnik: BookOpen,
   'foto-edy': Camera,

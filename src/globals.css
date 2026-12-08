@@ -3715,7 +3715,7 @@ body:has(.assistant-sheet[open]) { overflow: hidden; }
   background: var(--accent-soft);
 }
 
-.dock-cam-btn {
+.dock-text-btn {
   width: 50px;
   height: 50px;
   margin: -8px 3px 0;
@@ -3734,11 +3734,7 @@ body:has(.assistant-sheet[open]) { overflow: hidden; }
   -webkit-touch-callout: none;
 }
 
-.dock-cam-btn.is-voice-ready {
-  box-shadow: 0 0 0 3px var(--accent-border), 0 6px 22px var(--accent-glow);
-}
-
-[data-theme="light"] .dock-cam-btn {
+[data-theme="light"] .dock-text-btn {
   border-color: #FFFFFF;
 }
 

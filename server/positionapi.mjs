@@ -6,16 +6,16 @@ const FIRST_ATTEMPT_MS = 58000
 const VISION_FALLBACK_RESERVE_MS = 20000
 
 const PREFERRED_VISION_MODELS = [
+  'gpt-5.4-mini',
+  'claude-haiku-4-5-20251001',
   'gemini-3.8-flash',
   'gemini-3.7-flash',
   'gemini-2.5-flash',
   'gemini-2.5-pro',
   'gemini-2.0-flash',
-  'gpt-5.4-mini',
   'gpt-5.4',
   'gpt-4o-mini',
   'gpt-4o',
-  'claude-haiku-4-5-20251001',
   'claude-sonnet-5',
   'claude-sonnet-4-5',
   'claude-3-5-sonnet',
@@ -75,7 +75,7 @@ export function pickPreferredModel(availableModels, currentModel, kind = 'text')
   const list = Array.isArray(availableModels) ? availableModels.filter((m) => m && !NON_CHAT_MODELS.has(m)) : []
   const compatible = (m) => {
     if (!m || NON_CHAT_MODELS.has(m)) return false
-    if (kind === 'vision') return !isTextOnlyModel(m)
+    if (kind === 'vision') return isVisionCapableModel(m)
     if (kind === 'audio') return isAudioCapableModel(m)
     return true
   }
@@ -103,7 +103,7 @@ export function pickPreferredModel(availableModels, currentModel, kind = 'text')
     const dynamicVision = list.find((m) => isVisionCapableModel(m))
     if (dynamicVision) return dynamicVision
   }
-  return list.find((m) => compatible(m)) || list[0]
+  return list.find((m) => compatible(m)) || (kind === 'vision' ? 'gpt-5.4-mini' : list[0])
 }
 
 function normalizeBaseUrl(url, fallback = 'https://positionapi.top/v1') {
@@ -782,6 +782,7 @@ export async function callPositionChatCompletion({
   kind = 'text',
   model,
   messages,
+  parse,
   queueJobId = null,
   onQueueQueued,
   onQueueStarted,
@@ -815,6 +816,10 @@ export async function callPositionChatCompletion({
       ...dynamicExtras,
     ]),
   ).slice(0, 4)
+  const runCandidate = async (candidateModel, signal) => {
+    const completion = await singleChatRequest({ baseUrl, apiKey, model: candidateModel, signal, messages })
+    return parse ? { ...completion, parsed: parse(completion.text) } : completion
+  }
 
   return runWithAiQueueSlot(
     async () => {
@@ -833,13 +838,7 @@ export async function callPositionChatCompletion({
         const signal = AbortSignal.timeout(timeoutMs)
         const startedAt = Date.now()
         try {
-          return await singleChatRequest({
-            baseUrl,
-            apiKey,
-            model: candidateModel,
-            signal,
-            messages,
-          })
+          return await runCandidate(candidateModel, signal)
         } catch (err) {
           const msg = String(err?.message || '')
           if (err.statusCode === 504 || signal.aborted || err.name === 'TimeoutError' || err.name === 'AbortError' || /aborted|timeout/i.test(msg)) {
@@ -857,13 +856,7 @@ export async function callPositionChatCompletion({
               retriedRateLimit = true
               await new Promise((r) => setTimeout(r, 900))
               try {
-                return await singleChatRequest({
-                  baseUrl,
-                  apiKey,
-                  model: candidateModel,
-                  signal: AbortSignal.timeout(Math.min(deadline - Date.now(), FIRST_ATTEMPT_MS)),
-                  messages,
-                })
+                return await runCandidate(candidateModel, AbortSignal.timeout(Math.min(deadline - Date.now(), FIRST_ATTEMPT_MS)))
               } catch (retryErr) {
                 lastError = retryErr
                 if (retryErr.statusCode === 429) retryErr.isRateLimit = true
@@ -1037,12 +1030,17 @@ export async function analyzeFoodWithPositionApi(db, payload, catalogHints = [],
     kind,
     model,
     messages,
+    parse: hasImage ? (text) => {
+      const payload = parseJsonFromLlm(text)
+      if (!Array.isArray(payload?.items)) throw new Error('В ответе модели нет списка продуктов')
+      return payload
+    } : undefined,
     queueJobId: queueHooks.queueJobId || null,
     onQueueQueued: queueHooks.onQueueQueued,
     onQueueStarted: queueHooks.onQueueStarted,
   })
 
-  const parsed = parseJsonFromLlm(completion.text)
+  const parsed = completion.parsed ?? parseJsonFromLlm(completion.text)
   const items = (Array.isArray(parsed.items) ? parsed.items : []).slice(0, 25).flatMap((item) => {
     if (!item || typeof item.name !== 'string' || !item.name.trim()) return []
     const grams = roundNumber(item.grams, 0, 5000)
@@ -1083,6 +1081,42 @@ function roundNumber(value, decimals, max) {
   if (!Number.isFinite(number)) return 0
   const factor = 10 ** decimals
   return Math.round(Math.max(0, Math.min(max, number)) * factor) / factor
+}
+
+export async function readFoodLabelWithPositionApi(settings, imageBase64) {
+  const completion = await callPositionChatCompletion({
+    aiConfig: settings.aiConfig,
+    availableModels: settings.tokenStats?.availableModels,
+    model: settings.aiConfig.visionModel,
+    kind: 'vision',
+    messages: [
+      { role: 'system', content: 'Прочитай этикетку пищевого продукта. Верни JSON с полями isFood (true, false или null, если неясно), name, brand, kcalPer100, proteinPer100, fatPer100, carbsPer100. Перепиши только читаемые данные с упаковки. Если число не видно или на этикетке написано только на порцию или на 100 мл, верни null вместо соответствующего значения. Не подбирай значения по похожим товарам и не додумывай название.' },
+      { role: 'user', content: [{ type: 'image_url', image_url: { url: imageBase64 } }] },
+    ],
+    parse: (text) => {
+      const payload = parseJsonFromLlm(text)
+      if (!payload || ![true, false, null].includes(payload.isFood)) throw new Error('В ответе модели нет результата чтения этикетки')
+      return payload
+    },
+  })
+  const label = completion.parsed
+  const cleanText = (value, limit) => typeof value === 'string' ? value.trim().slice(0, limit) : ''
+  const bounded = (value, max) => Number.isFinite(value) && value >= 0 && value <= max ? value : null
+  return {
+    isFood: label.isFood,
+    draft: {
+      name: cleanText(label.name, 140),
+      brand: cleanText(label.brand, 80),
+      kcalPer100: bounded(label.kcalPer100, 950),
+      proteinPer100: bounded(label.proteinPer100, 100),
+      fatPer100: bounded(label.fatPer100, 100),
+      carbsPer100: bounded(label.carbsPer100, 100),
+    },
+    providerUsage: {
+      tokens: completion.usage,
+      meta: { action: 'barcode_label_read', model: completion.model, latencyMs: completion.latencyMs, summary: 'Чтение этикетки' },
+    },
+  }
 }
 
 export async function generateRecommendationsWithPositionApi(db, { todayDate, targets, localMinutes }) {
