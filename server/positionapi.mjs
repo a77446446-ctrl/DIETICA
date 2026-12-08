@@ -624,12 +624,103 @@ async function singleChatRequest({ baseUrl, apiKey, model, messages, signal, tem
   return { text, usage, latencyMs, model: data?.model || model }
 }
 
+const DEFAULT_MAX_CONCURRENT_AI = 8
+let maxConcurrentAi = Math.max(1, Math.min(64, Number(process.env.AI_MAX_CONCURRENT) || DEFAULT_MAX_CONCURRENT_AI))
+let activeAiCount = 0
+const aiWaitQueue = []
+
+export function setAiQueueConcurrencyForTest(limit) {
+  maxConcurrentAi = Math.max(1, Math.min(64, Number(limit) || DEFAULT_MAX_CONCURRENT_AI))
+}
+
+export function getAiQueueStatus() {
+  return {
+    active: activeAiCount,
+    queued: aiWaitQueue.length,
+    limit: maxConcurrentAi,
+  }
+}
+
+export function getAiQueuePosition(jobId) {
+  if (!jobId) return 0
+  const idx = aiWaitQueue.findIndex((entry) => entry.jobId === jobId)
+  return idx === -1 ? 0 : idx + 1
+}
+
+function acquireAiSlot({ timeoutMs = 120000, jobId = null, onQueued, onStarted } = {}) {
+  if (activeAiCount < maxConcurrentAi) {
+    activeAiCount += 1
+    let released = false
+    Promise.resolve(onStarted?.()).catch(() => {})
+    return Promise.resolve(() => {
+      if (released) return
+      released = true
+      activeAiCount = Math.max(0, activeAiCount - 1)
+      pumpAiQueue()
+    })
+  }
+
+  return new Promise((resolve, reject) => {
+    const entry = {
+      jobId,
+      onStarted,
+      resolve: null,
+      reject: null,
+      timer: null,
+    }
+    entry.timer = setTimeout(() => {
+      const idx = aiWaitQueue.indexOf(entry)
+      if (idx !== -1) aiWaitQueue.splice(idx, 1)
+      const err = new Error('Ассистент сейчас временно недоступен, повторите попытку чуть позже.')
+      err.statusCode = 504
+      err.isTimeout = true
+      reject(err)
+    }, timeoutMs)
+
+    entry.resolve = () => {
+      let released = false
+      Promise.resolve(onStarted?.()).catch(() => {})
+      resolve(() => {
+        if (released) return
+        released = true
+        activeAiCount = Math.max(0, activeAiCount - 1)
+        pumpAiQueue()
+      })
+    }
+    entry.reject = reject
+    aiWaitQueue.push(entry)
+    Promise.resolve(onQueued?.(aiWaitQueue.length)).catch(() => {})
+  })
+}
+
+function pumpAiQueue() {
+  while (activeAiCount < maxConcurrentAi && aiWaitQueue.length > 0) {
+    const next = aiWaitQueue.shift()
+    if (!next) continue
+    if (next.timer) clearTimeout(next.timer)
+    activeAiCount += 1
+    next.resolve()
+  }
+}
+
+export async function runWithAiQueueSlot(taskFn, opts = {}) {
+  const release = await acquireAiSlot(opts)
+  try {
+    return await taskFn()
+  } finally {
+    release()
+  }
+}
+
 export async function callPositionChatCompletion({
   aiConfig,
   availableModels = [],
   kind = 'text',
   model,
   messages,
+  queueJobId = null,
+  onQueueQueued,
+  onQueueStarted,
 }) {
   const apiKey = (aiConfig.apiKey || '').trim()
   const baseUrl = normalizeBaseUrl(aiConfig.baseUrl)
@@ -647,47 +738,74 @@ export async function callPositionChatCompletion({
     ]),
   ).slice(0, 3)
 
-  let lastError = null
-  const deadline = Date.now() + COMPLETION_TIMEOUT_MS
-  for (const [attempt, candidateModel] of fallbackCandidates.entries()) {
-    const remaining = deadline - Date.now()
-    if (remaining <= 0) break
-    const remainingModels = fallbackCandidates.length - attempt - 1
-    // При разборе фото оставляем часть общего лимита каждой резервной модели.
-    const reserve = kind === 'vision' && remainingModels > 0
-      ? remainingModels * Math.min(VISION_FALLBACK_RESERVE_MS, Math.floor(remaining / (remainingModels + 1)))
-      : 0
-    const timeoutMs = Math.min(remaining - reserve, attempt === 0 ? FIRST_ATTEMPT_MS : remaining)
-    const signal = AbortSignal.timeout(timeoutMs)
-    const startedAt = Date.now()
-    try {
-      return await singleChatRequest({
-        baseUrl,
-        apiKey,
-        model: candidateModel,
-        signal,
-        messages,
-      })
-    } catch (err) {
-      const msg = String(err?.message || '')
-      if (err.statusCode === 504 || signal.aborted || err.name === 'TimeoutError' || err.name === 'AbortError' || /aborted|timeout/i.test(msg)) {
-        lastError = Object.assign(new Error('PositionAPI не ответил вовремя.'), {
-          statusCode: 504,
-          isTimeout: true,
-          latencyMs: err.latencyMs ?? Date.now() - startedAt,
-        })
-        continue
+  return runWithAiQueueSlot(
+    async () => {
+      let lastError = null
+      let retriedRateLimit = false
+      const deadline = Date.now() + COMPLETION_TIMEOUT_MS
+      for (const [attempt, candidateModel] of fallbackCandidates.entries()) {
+        const remaining = deadline - Date.now()
+        if (remaining <= 0) break
+        const remainingModels = fallbackCandidates.length - attempt - 1
+        // При разборе фото оставляем часть общего лимита каждой резервной модели.
+        const reserve = kind === 'vision' && remainingModels > 0
+          ? remainingModels * Math.min(VISION_FALLBACK_RESERVE_MS, Math.floor(remaining / (remainingModels + 1)))
+          : 0
+        const timeoutMs = Math.min(remaining - reserve, attempt === 0 ? FIRST_ATTEMPT_MS : remaining)
+        const signal = AbortSignal.timeout(timeoutMs)
+        const startedAt = Date.now()
+        try {
+          return await singleChatRequest({
+            baseUrl,
+            apiKey,
+            model: candidateModel,
+            signal,
+            messages,
+          })
+        } catch (err) {
+          const msg = String(err?.message || '')
+          if (err.statusCode === 504 || signal.aborted || err.name === 'TimeoutError' || err.name === 'AbortError' || /aborted|timeout/i.test(msg)) {
+            lastError = Object.assign(new Error('PositionAPI не ответил вовремя.'), {
+              statusCode: 504,
+              isTimeout: true,
+              latencyMs: err.latencyMs ?? Date.now() - startedAt,
+            })
+            continue
+          }
+          lastError = err
+          if (err.statusCode === 429) {
+            err.isRateLimit = true
+            if (!retriedRateLimit && deadline - Date.now() > 5000) {
+              retriedRateLimit = true
+              await new Promise((r) => setTimeout(r, 900))
+              try {
+                return await singleChatRequest({
+                  baseUrl,
+                  apiKey,
+                  model: candidateModel,
+                  signal: AbortSignal.timeout(Math.min(deadline - Date.now(), FIRST_ATTEMPT_MS)),
+                  messages,
+                })
+              } catch (retryErr) {
+                lastError = retryErr
+                if (retryErr.statusCode === 429) retryErr.isRateLimit = true
+              }
+            }
+            throw lastError
+          }
+          const retryableCodes = new Set([400, 403, 404, 500, 502, 503, 504])
+          if (err.statusCode && !retryableCodes.has(err.statusCode)) throw err
+        }
       }
-      lastError = err
-      if (err.statusCode === 429) {
-        err.isRateLimit = true
-        throw err
-      }
-      const retryableCodes = new Set([400, 403, 404, 500, 502, 503, 504])
-      if (err.statusCode && !retryableCodes.has(err.statusCode)) throw err
-    }
-  }
-  throw lastError || new Error('Не удалось выполнить запрос к модели')
+      throw lastError || new Error('Не удалось выполнить запрос к модели')
+    },
+    {
+      timeoutMs: 120000,
+      jobId: queueJobId,
+      onQueued: onQueueQueued,
+      onStarted: onQueueStarted,
+    },
+  )
 }
 
 function parseTimeMinutes(hhmm) {
@@ -728,7 +846,7 @@ function guessMealBySchedule(schedule, localMinutes, localHour) {
   return 'snack'
 }
 
-export async function analyzeFoodWithPositionApi(db, payload, catalogHints = []) {
+export async function analyzeFoodWithPositionApi(db, payload, catalogHints = [], queueHooks = {}) {
   const { imageBase64, text, history = [], currentItems = [], mealHint, localHour, localMinutes } = payload
   const hasImage = Boolean(imageBase64 && typeof imageBase64 === 'string' && imageBase64.startsWith('data:image'))
   const availableModels = db.tokenStats?.availableModels || []
@@ -838,6 +956,9 @@ export async function analyzeFoodWithPositionApi(db, payload, catalogHints = [])
     kind,
     model,
     messages,
+    queueJobId: queueHooks.queueJobId || null,
+    onQueueQueued: queueHooks.onQueueQueued,
+    onQueueStarted: queueHooks.onQueueStarted,
   })
 
   const parsed = parseJsonFromLlm(completion.text)
@@ -946,5 +1067,129 @@ export async function generateRecommendationsWithPositionApi(db, { todayDate, ta
       tokens: completion.usage,
       meta: { action: 'recommendations', model: completion.model, latencyMs: completion.latencyMs, summary: 'Подбор вариантов блюд' },
     },
+  }
+}
+
+export async function transcribeAudioWithPositionApi(db, { audioBase64, format = 'wav' }) {
+  const apiKey = (db.aiConfig?.apiKey || '').trim()
+  const baseUrl = normalizeBaseUrl(db.aiConfig?.baseUrl)
+  const availableModels = db.tokenStats?.availableModels || []
+  const cleanedBase64 = String(audioBase64 || '').replace(/^data:audio\/[^;]+;base64,/i, '').trim()
+  const safeFormat = /^(wav|mp3|webm|ogg|mp4|m4a)$/i.test(String(format || '')) ? String(format).toLowerCase() : 'wav'
+  if (!cleanedBase64) {
+    throw new Error('Пустая аудиозапись')
+  }
+
+  const audioModel = pickPreferredModel(availableModels, db.aiConfig?.visionModel || db.aiConfig?.textModel, 'vision')
+  const systemPrompt =
+    'Ты система распознавания русской речи для дневника питания. ' +
+    'Расшифруй аудиозапись пользователя в одну обычную строку на русском языке: названия блюд, количество, вес, способ приготовления. ' +
+    'Верни ТОЛЬКО расшифрованный текст без кавычек, пояснений и лишних комментариев. ' +
+    'Если на записи тишина или неразборчивый шум без речи, верни пустую строку.'
+
+  try {
+    const completion = await callPositionChatCompletion({
+      aiConfig: db.aiConfig,
+      availableModels,
+      kind: 'vision',
+      model: audioModel,
+      temperature: 0,
+      messages: [
+        { role: 'system', content: systemPrompt },
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'Расшифруй эту голосовую диктовку на русском языке:' },
+            {
+              type: 'input_audio',
+              input_audio: {
+                data: cleanedBase64,
+                format: safeFormat === 'm4a' ? 'mp4' : safeFormat,
+              },
+            },
+          ],
+        },
+      ],
+    })
+    const cleanText = String(completion.text || '')
+      .replace(/^["«»'\s]+|["«»'\s]+$/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+    return {
+      text: cleanText,
+      providerUsage: {
+        tokens: completion.usage,
+        meta: {
+          action: 'voice_transcribe',
+          model: completion.model,
+          latencyMs: completion.latencyMs,
+          summary: cleanText ? cleanText.slice(0, 80) : 'Пустая диктовка',
+        },
+      },
+    }
+  } catch (chatErr) {
+    const status = chatErr?.statusCode
+    if (status !== 400 && status !== 404 && status !== 415 && status !== 422) {
+      throw chatErr
+    }
+    // Запасной путь через OpenAI-совместимый /audio/transcriptions
+    const startedAt = Date.now()
+    const audioBuffer = Buffer.from(cleanedBase64, 'base64')
+    const mimeByFormat = {
+      wav: 'audio/wav',
+      mp3: 'audio/mpeg',
+      webm: 'audio/webm',
+      ogg: 'audio/ogg',
+      mp4: 'audio/mp4',
+      m4a: 'audio/mp4',
+    }
+    const form = new FormData()
+    form.append('file', new Blob([audioBuffer], { type: mimeByFormat[safeFormat] || 'audio/wav' }), `voice.${safeFormat}`)
+    form.append('model', 'whisper-1')
+    form.append('language', 'ru')
+    const res = await runWithAiQueueSlot(() =>
+      fetchWithTimeout(
+        `${baseUrl}/audio/transcriptions`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            Accept: 'application/json',
+            'User-Agent': 'DIETICA/1.0',
+          },
+          body: form,
+        },
+        35000,
+      ),
+    )
+    const raw = await res.text()
+    let data = null
+    try {
+      data = JSON.parse(raw)
+    } catch {
+      // ignore
+    }
+    if (!res.ok) {
+      const err = new Error(data?.error?.message || `HTTP ${res.status}`)
+      err.statusCode = res.status
+      err.latencyMs = Date.now() - startedAt
+      throw err
+    }
+    const cleanText = String(data?.text || '')
+      .replace(/^["«»'\s]+|["«»'\s]+$/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+    return {
+      text: cleanText,
+      providerUsage: {
+        tokens: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
+        meta: {
+          action: 'voice_transcribe',
+          model: 'whisper-1',
+          latencyMs: Date.now() - startedAt,
+          summary: cleanText ? cleanText.slice(0, 80) : 'Пустая диктовка',
+        },
+      },
+    }
   }
 }

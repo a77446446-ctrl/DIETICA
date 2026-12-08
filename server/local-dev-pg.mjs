@@ -19,6 +19,7 @@ export function createInMemorySqlPool(options = {}) {
     photo_analysis_cache: new Map(),
     max_activity_receipts: new Map(),
     max_activity_daily: new Map(),
+    ai_food_jobs: new Map(),
     roles: new Set(['dietica_migrator']),
   }
 
@@ -96,6 +97,7 @@ export function createInMemorySqlPool(options = {}) {
       photo_analysis_cache: new Map([...tables.photo_analysis_cache].map(([k, v]) => [k, structuredClone(v)])),
       max_activity_receipts: new Map(tables.max_activity_receipts),
       max_activity_daily: new Map(tables.max_activity_daily),
+      ai_food_jobs: new Map([...tables.ai_food_jobs].map(([k, v]) => [k, structuredClone(v)])),
       roles: new Set(tables.roles),
     }
   }
@@ -574,6 +576,64 @@ export function createInMemorySqlPool(options = {}) {
         (r) => r.day_msk >= params[0] && r.day_msk <= params[1],
       )
       return { rows, rowCount: rows.length }
+    }
+
+    if (/DELETE FROM ai_food_jobs WHERE user_id = \$1 AND id = \$2/i.test(sql)) {
+      const existing = tables.ai_food_jobs.get(params[1])
+      if (existing && existing.user_id === params[0]) {
+        tables.ai_food_jobs.delete(params[1])
+        return { rows: [], rowCount: 1 }
+      }
+      return { rows: [], rowCount: 0 }
+    }
+    if (/DELETE FROM ai_food_jobs WHERE user_id = \$1/i.test(sql)) {
+      let deleted = 0
+      for (const [k, row] of tables.ai_food_jobs) {
+        if (row.user_id === params[0]) {
+          tables.ai_food_jobs.delete(k)
+          deleted += 1
+        }
+      }
+      return { rows: [], rowCount: deleted }
+    }
+    if (/INSERT INTO ai_food_jobs /i.test(sql)) {
+      const nowIso = new Date().toISOString()
+      const row = {
+        id: params[0],
+        user_id: params[1],
+        status: params[2],
+        mode: params[3],
+        query_text: params[4],
+        image_base64: params[5],
+        meal_hint: params[6],
+        result: null,
+        error_message: null,
+        created_at: nowIso,
+        updated_at: nowIso,
+      }
+      tables.ai_food_jobs.set(row.id, row)
+      return { rows: [structuredClone(row)], rowCount: 1 }
+    }
+    if (/UPDATE ai_food_jobs SET status = \$1, result = \$2::jsonb, error_message = \$3/i.test(sql)) {
+      const row = tables.ai_food_jobs.get(params[3])
+      if (!row) return { rows: [], rowCount: 0 }
+      row.status = params[0]
+      row.result = params[1] ? JSON.parse(params[1]) : null
+      row.error_message = params[2]
+      row.updated_at = new Date().toISOString()
+      return { rows: [structuredClone(row)], rowCount: 1 }
+    }
+    if (/SELECT \* FROM ai_food_jobs WHERE user_id = \$1 AND id = \$2/i.test(sql)) {
+      const row = tables.ai_food_jobs.get(params[1])
+      return row && row.user_id === params[0]
+        ? { rows: [structuredClone(row)], rowCount: 1 }
+        : { rows: [], rowCount: 0 }
+    }
+    if (/SELECT \* FROM ai_food_jobs WHERE user_id = \$1 ORDER BY created_at DESC LIMIT 1/i.test(sql)) {
+      const rows = [...tables.ai_food_jobs.values()]
+        .filter((r) => r.user_id === params[0])
+        .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))
+      return rows[0] ? { rows: [structuredClone(rows[0])], rowCount: 1 } : { rows: [], rowCount: 0 }
     }
 
     throw new Error(`Неподдерживаемый тестовый SQL: ${sql}`)

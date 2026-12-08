@@ -461,35 +461,37 @@ export const DiaryView: React.FC<DiaryViewProps> = ({
                                 alt={entry.name}
                               />
                               <div className="min-w-0 flex-1">
-                                <div className="food-name flex flex-wrap items-center gap-1.5">
-                                  <span>{entry.name}</span>
-                                  <span className="source-tag" style={{ marginLeft: 0 }}>
-                                    {SOURCE_LABELS[entry.source] || 'Запись'}
+                                <div className="food-head-row">
+                                  <div className="food-name">{entry.name}</div>
+                                  <span className="food-kcal mono shrink-0">
+                                    {entry.kcal}{' '}
+                                    <span style={{ fontSize: 11, color: 'var(--text-muted)', fontWeight: 500 }}>ккал</span>
                                   </span>
                                 </div>
-                                <div className="macro-pills">
+                                <div className="food-submeta">
                                   <span className="macro-chip">
                                     <strong>{entry.grams}</strong> г
                                   </span>
-                                  <span className="macro-chip p">
-                                    Б <strong>{entry.protein}</strong>
-                                  </span>
-                                  <span className="macro-chip f">
-                                    Ж <strong>{entry.fat}</strong>
-                                  </span>
-                                  <span className="macro-chip c">
-                                    У <strong>{entry.carbs}</strong>
+                                  <span className="source-tag" style={{ marginLeft: 0 }}>
+                                    {SOURCE_LABELS[entry.source] || 'Запись'}
                                   </span>
                                 </div>
                               </div>
                             </div>
 
-                            <div className="food-right">
-                              <span className="food-kcal mono">
-                                {entry.kcal}{' '}
-                                <span style={{ fontSize: 11, color: 'var(--text-muted)', fontWeight: 500 }}>ккал</span>
-                              </span>
-                              <div className="flex items-center gap-1">
+                            <div className="food-bottom-row">
+                              <div className="macro-pills food-bju-row">
+                                <span className="macro-chip p">
+                                  Б <strong>{entry.protein}</strong>
+                                </span>
+                                <span className="macro-chip f">
+                                  Ж <strong>{entry.fat}</strong>
+                                </span>
+                                <span className="macro-chip c">
+                                  У <strong>{entry.carbs}</strong>
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-1 shrink-0">
                                 <button
                                   type="button"
                                   onClick={() => {

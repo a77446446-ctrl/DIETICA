@@ -32,6 +32,7 @@ await runMigrations(pool, { appPassword: '' })
 const { handleRequest, validateStartupEnv } = await import('../server/index.mjs')
 const { loadAppSettings, saveAppSettingsMutate, loadUserState } = await import('../server/db.mjs')
 const { invalidateCatalogCache } = await import('../server/catalog.mjs')
+const { setAiQueueConcurrencyForTest } = await import('../server/positionapi.mjs')
 const originalFetch = globalThis.fetch
 
 after(() => {
@@ -1286,6 +1287,136 @@ test('Разговорные фразы, время приёма пищи и д�
     assert.ok(aiSweetTeaSplit.result.items.every((it) => !it.estimateSource))
     assert.match(aiSweetTeaSplit.result.items[1].portionNote, /3 ч\. ложки по 5 г/)
   } finally {
+    globalThis.fetch = providerFetch
+  }
+})
+
+test('Очередь к ассистенту ограничивает параллельные запросы, спокойно сообщает о сбое и доводит фоновую задачу до результата', async () => {
+  const providerFetch = globalThis.fetch
+  let inFlight = 0
+  let maxInFlight = 0
+
+  setAiQueueConcurrencyForTest(2)
+  globalThis.fetch = async (url, init) => {
+    const targetUrl = String(url)
+    if (!targetUrl.includes('/chat/completions')) {
+      return providerFetch(url, init)
+    }
+    inFlight++
+    maxInFlight = Math.max(maxInFlight, inFlight)
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 45))
+      const payload = JSON.parse(String(init?.body || '{}'))
+      const userContent = JSON.stringify(payload.messages || [])
+      const dishMatch = userContent.match(/Блюдо очереди (\d+)/)
+      const dishName = dishMatch ? `Авторский салат №${dishMatch[1]}` : 'Домашний омлет по фото'
+      return completion(payload.model, {
+        mealType: 'lunch',
+        needsClarification: false,
+        confidence: 0.88,
+        items: [
+          {
+            name: dishName,
+            grams: 200,
+            confidence: 0.88,
+            assistantEstimate: { kcalPer100: 140, proteinPer100: 10, fatPer100: 7, carbsPer100: 9 },
+          },
+        ],
+      })
+    } finally {
+      inFlight--
+    }
+  }
+
+  try {
+    const queuedResults = await Promise.all(
+      [1, 2, 3, 4, 5].map((n) =>
+        request('POST', '/api/ai/analyze-food', { text: `Блюдо очереди ${n}` }, { cookie: userCookie })),
+    )
+    assert.equal(queuedResults.every((r) => r.status === 200), true)
+    assert.ok(maxInFlight <= 2, `Ожидалось не больше 2 одновременных запросов к ИИ, получено ${maxInFlight}`)
+    assert.equal(maxInFlight, 2)
+
+    globalThis.fetch = async (url, init) => {
+      if (!String(url).includes('/chat/completions')) return providerFetch(url, init)
+      return Response.json({ error: { message: 'Too many requests' } }, { status: 429 })
+    }
+    const quietFail = await request('POST', '/api/ai/analyze-food', { text: 'Неизвестный деликатес 429' }, { cookie: userCookie })
+    assert.equal(quietFail.status, 429)
+    assert.equal(quietFail.result.error, 'Ассистент сейчас временно недоступен, повторите попытку чуть позже.')
+    assert.doesNotMatch(quietFail.result.error, /перегружен|ключ|сервер/i)
+
+    globalThis.fetch = async (url, init) => {
+      if (!String(url).includes('/chat/completions')) return providerFetch(url, init)
+      await new Promise((resolve) => setTimeout(resolve, 60))
+      const payload = JSON.parse(String(init?.body || '{}'))
+      return completion(payload.model, {
+        mealType: 'dinner',
+        needsClarification: false,
+        confidence: 0.9,
+        items: [
+          {
+            name: 'Фоновая запеканка',
+            grams: 220,
+            confidence: 0.9,
+            assistantEstimate: { kcalPer100: 165, proteinPer100: 12, fatPer100: 8, carbsPer100: 11 },
+          },
+        ],
+      })
+    }
+
+    const sampleImage = 'data:image/jpeg;base64,/9j/4AAQSkZJRg=='
+    const started = await request(
+      'POST',
+      '/api/ai/analyze-food-jobs',
+      { mode: 'camera', imageBase64: sampleImage, text: 'моя запеканка' },
+      { cookie: userCookie },
+    )
+    assert.equal(started.status, 202)
+    assert.ok(started.result.job?.id)
+    assert.ok(['queued', 'processing'].includes(started.result.job.status))
+
+    let latestJob = started.result.job
+    for (let attempt = 0; attempt < 25 && (latestJob.status === 'queued' || latestJob.status === 'processing'); attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 25))
+      const poll = await request('GET', '/api/ai/analyze-food-jobs/latest', undefined, { cookie: userCookie })
+      assert.equal(poll.status, 200)
+      latestJob = poll.result.job
+    }
+    assert.equal(latestJob.status, 'completed')
+    assert.equal(latestJob.imageBase64, sampleImage)
+    assert.equal(latestJob.queryText, 'моя запеканка')
+    assert.equal(latestJob.result.items[0].name, 'Фоновая запеканка')
+
+    const removed = await request('DELETE', `/api/ai/analyze-food-jobs/${latestJob.id}`, undefined, { cookie: userCookie })
+    assert.equal(removed.status, 200)
+    const afterDelete = await request('GET', '/api/ai/analyze-food-jobs/latest', undefined, { cookie: userCookie })
+    assert.equal(afterDelete.status, 200)
+    assert.equal(afterDelete.result.job, null)
+
+    globalThis.fetch = async (url, init) => {
+      if (!String(url).includes('/chat/completions')) return providerFetch(url, init)
+      const payload = JSON.parse(String(init?.body || '{}'))
+      const userParts = payload.messages?.find((m) => m.role === 'user')?.content || []
+      const audioPart = Array.isArray(userParts) ? userParts.find((p) => p.type === 'input_audio') : null
+      assert.equal(audioPart?.input_audio?.format, 'wav')
+      assert.ok(audioPart?.input_audio?.data)
+      return Response.json({
+        model: payload.model,
+        choices: [{ message: { content: 'на обед борщ 300 г и два кусочка хлеба' } }],
+        usage: { prompt_tokens: 12, completion_tokens: 8, total_tokens: 20 },
+      })
+    }
+    const transcribed = await request(
+      'POST',
+      '/api/ai/transcribe',
+      { audioBase64: Buffer.from('RIFFtestwavdata').toString('base64'), format: 'wav' },
+      { cookie: userCookie },
+    )
+    assert.equal(transcribed.status, 200)
+    assert.equal(transcribed.result.text, 'на обед борщ 300 г и два кусочка хлеба')
+  } finally {
+    setAiQueueConcurrencyForTest(null)
     globalThis.fetch = providerFetch
   }
 })

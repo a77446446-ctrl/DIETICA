@@ -1,4 +1,5 @@
 import http from 'node:http'
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -19,12 +20,16 @@ import {
   changeAdminPassword,
   clearUsageLogs,
   copyUserDiaryMeal,
+  createAiFoodJob,
   createSessionToken,
   createUserCustomFood,
+  deleteAiFoodJob,
   deleteUserCustomFood,
   deleteUserDiaryEntry,
   ensureMaxUser,
   filterMealIdeas,
+  getAiFoodJobById,
+  getLatestAiFoodJob,
   insertUsageLog,
   isAdminInitialized,
   loadAppSettings,
@@ -39,6 +44,7 @@ import {
   setUserWater,
   setupFirstAdmin,
   toggleUserFavorite,
+  updateAiFoodJob,
   updateUserDiaryEntry,
   updateUserProfile,
   verifyAdminCredentials,
@@ -49,7 +55,10 @@ import {
   analyzeFoodWithPositionApi,
   generateRecommendationsWithPositionApi,
   applyTokenUsageToStats,
+  getAiQueuePosition,
+  getAiQueueStatus,
   pickPreferredModel,
+  transcribeAudioWithPositionApi,
 } from './positionapi.mjs'
 import {
   contributeFoodToCatalog,
@@ -327,16 +336,19 @@ function describeAiFailureSummary(err) {
   return 'Ошибка ответа PositionAPI'
 }
 
+const QUIET_AI_UNAVAILABLE = 'Ассистент сейчас временно недоступен, повторите попытку чуть позже.'
+const activeBackgroundJobIds = new Set()
+
 function sendAiFailure(res, error) {
-  if (error.isTimeout) return sendJson(res, 504, { error: 'Ассистент «Диетика» не успел ответить вовремя.', code: 'AI_TIMEOUT' })
+  if (error.isTimeout) return sendJson(res, 504, { error: QUIET_AI_UNAVAILABLE, code: 'AI_TIMEOUT' })
   if (error.statusCode === 429) {
-    return sendJson(res, 429, { error: 'Сервис распознавания ограничил запросы. Повторите попытку позже.', code: 'AI_RATE_LIMIT' })
+    return sendJson(res, 429, { error: QUIET_AI_UNAVAILABLE, code: 'AI_RATE_LIMIT' })
   }
-  if (error.statusCode === 402) return sendJson(res, 402, { error: 'Умный анализ «Диетика» временно ограничен по лимиту.', code: 'AI_NO_BALANCE' })
+  if (error.statusCode === 402) return sendJson(res, 402, { error: QUIET_AI_UNAVAILABLE, code: 'AI_NO_BALANCE' })
   if (error.statusCode === 401 || error.statusCode === 403) {
-    return sendJson(res, 502, { error: 'Умный анализ «Диетика» сейчас требует настройки доступа.', code: 'AI_PROVIDER_AUTH' })
+    return sendJson(res, 502, { error: QUIET_AI_UNAVAILABLE, code: 'AI_PROVIDER_AUTH' })
   }
-  return sendJson(res, 502, { error: 'Ассистент «Диетика» временно недоступен. Попробуйте позже.', code: 'AI_UNAVAILABLE' })
+  return sendJson(res, 502, { error: QUIET_AI_UNAVAILABLE, code: 'AI_UNAVAILABLE' })
 }
 
 function serveStatic(req, res, pathname) {
@@ -1013,11 +1025,7 @@ async function handleApi(req, res, urlObj) {
     }
   }
 
-  if (pathname === '/api/ai/analyze-food' && method === 'POST') {
-    const body = await readJsonBody(req)
-    if (!body || (!String(body.text || '').trim() && !String(body.imageBase64 || '').startsWith('data:image/'))) {
-      return sendJson(res, 400, { error: 'Передайте изображение или описание блюда' })
-    }
+  async function runFoodAnalysisPipeline(body, queueHooks = {}) {
     const hasImage = Boolean(body.imageBase64 && String(body.imageBase64).startsWith('data:image/'))
     const hasHistory = Array.isArray(body.history) && body.history.length > 0
     const hasCurrentItems = Array.isArray(body.currentItems) && body.currentItems.length > 0
@@ -1034,7 +1042,7 @@ async function handleApi(req, res, urlObj) {
     }
     if (!hasImage && !isClarificationTurn) {
       const referenceMatch = matchTextWithFoodReferences(userState, groundingOptions.text, body.mealHint)
-      if (referenceMatch) return sendJson(res, 200, referenceMatch)
+      if (referenceMatch) return { status: 200, payload: referenceMatch }
     }
     if (!maxMode && hasImage && !hasHistory && !body.bypassCache) {
       const cached = await getPhotoAnalysisCache(body.imageBase64, body.text || '')
@@ -1050,12 +1058,158 @@ async function handleApi(req, res, urlObj) {
             summary: 'Повторное фото (точный эталон из кэша)',
           },
         })
-        return sendJson(res, 200, {
-          ...groundedCached,
-          usage,
-          ...(await getCatalogCounts(userState)),
-          aiStatus: sanitizePublicState(userState, curSettings).aiStatus,
+        return {
+          status: 200,
+          payload: {
+            ...groundedCached,
+            usage,
+            ...(await getCatalogCounts(userState)),
+            aiStatus: sanitizePublicState(userState, curSettings).aiStatus,
+          },
+        }
+      }
+    }
+
+    if (settings.aiConfig.aiEnabled === false) {
+      return {
+        status: 400,
+        error: 'Ассистент «Диетика» на данный момент ограничен в работе. Повторите позже или введите блюдо вручную для расчёта по базе.',
+        code: 'AI_DISABLED',
+      }
+    }
+    if (!settings.aiConfig.apiKey || !settings.aiConfig.apiKey.trim()) {
+      return {
+        status: 400,
+        error: 'Ассистент «Диетика» сейчас не активирован. Подключите его в разделе Админ.',
+        code: 'NO_API_KEY',
+      }
+    }
+
+    const aiDbView = {
+      aiConfig: settings.aiConfig,
+      tokenStats: settings.tokenStats,
+      profile: userState.profile,
+      diary: userState.diary,
+    }
+    const hintsQuery = [currentNames, groundingOptions.text].filter(Boolean).join(' ')
+    const catalogHints = hintsQuery
+      ? await findCatalogHintsForPrompt(userState, hintsQuery, 30)
+      : []
+
+    const { providerUsage, ...rawResult } = await analyzeFoodWithPositionApi(aiDbView, body, catalogHints, queueHooks)
+    const result = await groundAnalyzeResultWithCatalog(userState, rawResult, groundingOptions)
+    const { settings: curSettings, usage } = await saveAiUsage(settings, providerUsage)
+
+    if (!maxMode && hasImage && !hasHistory && !result.needsClarification && result.items.length > 0
+      && !result.items.some((item) => item.estimateSource)) {
+      await savePhotoAnalysisCache(body.imageBase64, body.text || '', result)
+    }
+
+    return {
+      status: 200,
+      payload: {
+        ...result,
+        usage,
+        ...(await getCatalogCounts(userState)),
+        aiStatus: sanitizePublicState(userState, curSettings).aiStatus,
+      },
+    }
+  }
+
+  function formatAiJobResponse(job, { includeImage = true } = {}) {
+    if (!job) return null
+    return {
+      id: job.id,
+      status: job.status,
+      mode: job.mode === 'voice' ? 'voice' : 'camera',
+      queryText: job.queryText || '',
+      imageBase64: includeImage ? job.imageBase64 : null,
+      mealHint: job.mealHint || undefined,
+      result: job.result || undefined,
+      errorMessage: job.errorMessage || undefined,
+      queuePosition: job.status === 'queued' ? getAiQueuePosition(job.id) : 0,
+      queueInfo: getAiQueueStatus(),
+      createdAt: job.createdAt,
+      updatedAt: job.updatedAt,
+    }
+  }
+
+  if (pathname === '/api/ai/analyze-food-jobs/latest' && method === 'GET') {
+    const job = await getLatestAiFoodJob(userId)
+    if (!job) return sendJson(res, 200, { job: null })
+    const ageMs = Date.now() - new Date(job.updatedAt || job.createdAt).getTime()
+    if (ageMs > 24 * 60 * 60 * 1000) {
+      await deleteAiFoodJob(userId, job.id)
+      return sendJson(res, 200, { job: null })
+    }
+    if ((job.status === 'queued' || job.status === 'processing') && !activeBackgroundJobIds.has(job.id) && ageMs > 15000) {
+      const stale = await updateAiFoodJob(job.id, { status: 'failed', errorMessage: QUIET_AI_UNAVAILABLE })
+      return sendJson(res, 200, { job: formatAiJobResponse(stale) })
+    }
+    return sendJson(res, 200, { job: formatAiJobResponse(job) })
+  }
+
+  if (pathname.startsWith('/api/ai/analyze-food-jobs/') && method === 'GET') {
+    const jobId = decodeURIComponent(pathname.slice('/api/ai/analyze-food-jobs/'.length))
+    const job = await getAiFoodJobById(userId, jobId)
+    if (!job) return sendJson(res, 404, { error: 'Задача не найдена' })
+    const ageMs = Date.now() - new Date(job.updatedAt || job.createdAt).getTime()
+    if ((job.status === 'queued' || job.status === 'processing') && !activeBackgroundJobIds.has(job.id) && ageMs > 15000) {
+      const stale = await updateAiFoodJob(job.id, { status: 'failed', errorMessage: QUIET_AI_UNAVAILABLE })
+      return sendJson(res, 200, { job: formatAiJobResponse(stale) })
+    }
+    return sendJson(res, 200, { job: formatAiJobResponse(job) })
+  }
+
+  if (pathname.startsWith('/api/ai/analyze-food-jobs/') && method === 'DELETE') {
+    const jobId = decodeURIComponent(pathname.slice('/api/ai/analyze-food-jobs/'.length))
+    await deleteAiFoodJob(userId, jobId)
+    return sendJson(res, 200, { ok: true })
+  }
+
+  if (pathname === '/api/ai/analyze-food-jobs' && method === 'POST') {
+    const body = await readJsonBody(req)
+    if (!body || (!String(body.text || '').trim() && !String(body.imageBase64 || '').startsWith('data:image/'))) {
+      return sendJson(res, 400, { error: 'Передайте изображение или описание блюда' })
+    }
+    const hasImage = Boolean(body.imageBase64 && String(body.imageBase64).startsWith('data:image/'))
+    const hasHistory = Array.isArray(body.history) && body.history.length > 0
+    const hasCurrentItems = Array.isArray(body.currentItems) && body.currentItems.length > 0
+    const isClarificationTurn = hasHistory || hasCurrentItems
+    const queryText = String(body.text || '').trim()
+    const jobMode = body.mode === 'voice' || !hasImage ? 'voice' : 'camera'
+
+    if (!hasImage && !isClarificationTurn) {
+      const referenceMatch = matchTextWithFoodReferences(userState, queryText, body.mealHint)
+      if (referenceMatch) {
+        const job = await createAiFoodJob({
+          id: `job_${crypto.randomUUID()}`,
+          userId,
+          status: 'completed',
+          mode: jobMode,
+          queryText,
+          imageBase64: null,
+          mealHint: body.mealHint || null,
         })
+        const done = await updateAiFoodJob(job.id, { status: 'completed', result: referenceMatch })
+        return sendJson(res, 200, { job: formatAiJobResponse(done, { includeImage: false }) })
+      }
+    }
+    if (!maxMode && hasImage && !hasHistory && !body.bypassCache) {
+      const cached = await getPhotoAnalysisCache(body.imageBase64, body.text || '')
+      if (cached) {
+        const out = await runFoodAnalysisPipeline(body)
+        const job = await createAiFoodJob({
+          id: `job_${crypto.randomUUID()}`,
+          userId,
+          status: 'completed',
+          mode: jobMode,
+          queryText,
+          imageBase64: body.imageBase64,
+          mealHint: body.mealHint || null,
+        })
+        const done = await updateAiFoodJob(job.id, { status: 'completed', result: out.payload })
+        return sendJson(res, 200, { job: formatAiJobResponse(done, { includeImage: false }) })
       }
     }
 
@@ -1072,39 +1226,112 @@ async function handleApi(req, res, urlObj) {
       })
     }
 
-    const aiDbView = {
-      aiConfig: settings.aiConfig,
-      tokenStats: settings.tokenStats,
-      profile: userState.profile,
-      diary: userState.diary,
-    }
-    const hintsQuery = [currentNames, groundingOptions.text].filter(Boolean).join(' ')
-    const catalogHints = hintsQuery
-      ? await findCatalogHintsForPrompt(userState, hintsQuery, 30)
-      : []
+    const job = await createAiFoodJob({
+      id: `job_${crypto.randomUUID()}`,
+      userId,
+      status: 'queued',
+      mode: jobMode,
+      queryText,
+      imageBase64: hasImage ? body.imageBase64 : null,
+      mealHint: body.mealHint || null,
+    })
+    activeBackgroundJobIds.add(job.id)
 
-    try {
-      const { providerUsage, ...rawResult } = await analyzeFoodWithPositionApi(aiDbView, body, catalogHints)
-      const result = await groundAnalyzeResultWithCatalog(userState, rawResult, groundingOptions)
-      const { settings: curSettings, usage } = await saveAiUsage(settings, providerUsage)
-
-      if (!maxMode && hasImage && !hasHistory && !result.needsClarification && result.items.length > 0
-        && !result.items.some((item) => item.estimateSource)) {
-        await savePhotoAnalysisCache(body.imageBase64, body.text || '', result)
+    void (async () => {
+      try {
+        const out = await runFoodAnalysisPipeline(body, {
+          queueJobId: job.id,
+          onQueueStarted: async () => {
+            await updateAiFoodJob(job.id, { status: 'processing' })
+          },
+        })
+        if (out.status === 200) {
+          await updateAiFoodJob(job.id, { status: 'completed', result: out.payload })
+        } else {
+          await updateAiFoodJob(job.id, { status: 'failed', errorMessage: out.error || QUIET_AI_UNAVAILABLE })
+        }
+      } catch (err) {
+        try {
+          await saveAiUsage(settings, {
+            tokens: {},
+            meta: {
+              action: hasImage ? 'photo_recognition' : 'voice_or_text',
+              model: hasImage ? settings.aiConfig.visionModel : settings.aiConfig.textModel,
+              latencyMs: err?.latencyMs || 0,
+              status: 'error',
+              summary: describeAiFailureSummary(err),
+            },
+          }, err)
+        } catch {
+          // ignore logging failure
+        }
+        await updateAiFoodJob(job.id, { status: 'failed', errorMessage: QUIET_AI_UNAVAILABLE })
+      } finally {
+        activeBackgroundJobIds.delete(job.id)
       }
+    })()
 
-      return sendJson(res, 200, {
-        ...result,
-        usage,
-        ...(await getCatalogCounts(userState)),
-        aiStatus: sanitizePublicState(userState, curSettings).aiStatus,
-      })
+    return sendJson(res, 202, { job: formatAiJobResponse(job, { includeImage: false }) })
+  }
+
+  if (pathname === '/api/ai/analyze-food' && method === 'POST') {
+    const body = await readJsonBody(req)
+    if (!body || (!String(body.text || '').trim() && !String(body.imageBase64 || '').startsWith('data:image/'))) {
+      return sendJson(res, 400, { error: 'Передайте изображение или описание блюда' })
+    }
+    try {
+      const out = await runFoodAnalysisPipeline(body)
+      if (out.status !== 200) {
+        return sendJson(res, out.status, { error: out.error, code: out.code })
+      }
+      return sendJson(res, 200, out.payload)
     } catch (err) {
       await saveAiUsage(settings, {
         tokens: {},
         meta: {
           action: body.imageBase64 ? 'photo_recognition' : 'voice_or_text',
           model: body.imageBase64 ? settings.aiConfig.visionModel : settings.aiConfig.textModel,
+          latencyMs: err.latencyMs || 0,
+          status: 'error',
+          summary: describeAiFailureSummary(err),
+        },
+      }, err)
+      return sendAiFailure(res, err)
+    }
+  }
+
+  if (pathname === '/api/ai/transcribe' && method === 'POST') {
+    const body = await readJsonBody(req)
+    const audioBase64 = typeof body?.audioBase64 === 'string' ? body.audioBase64.trim() : ''
+    const format = typeof body?.format === 'string' ? body.format.trim().toLowerCase() : 'wav'
+    if (!audioBase64 || audioBase64.length > 6 * 1024 * 1024) {
+      return sendJson(res, 400, { error: 'Запись голоса пустая или слишком длинная. Попробуйте продиктовать короче.' })
+    }
+    if (settings.aiConfig.aiEnabled === false) {
+      return sendJson(res, 400, {
+        error: 'Ассистент сейчас временно недоступен, повторите попытку чуть позже.',
+        code: 'AI_DISABLED',
+      })
+    }
+    if (!settings.aiConfig.apiKey || !settings.aiConfig.apiKey.trim()) {
+      return sendJson(res, 400, {
+        error: 'Ассистент сейчас временно недоступен, повторите попытку чуть позже.',
+        code: 'NO_API_KEY',
+      })
+    }
+    try {
+      const { text, providerUsage } = await transcribeAudioWithPositionApi(
+        { aiConfig: settings.aiConfig, tokenStats: settings.tokenStats },
+        { audioBase64, format },
+      )
+      await saveAiUsage(settings, providerUsage)
+      return sendJson(res, 200, { text })
+    } catch (err) {
+      await saveAiUsage(settings, {
+        tokens: {},
+        meta: {
+          action: 'voice_transcribe',
+          model: settings.aiConfig.visionModel || settings.aiConfig.textModel,
           latencyMs: err.latencyMs || 0,
           status: 'error',
           summary: describeAiFailureSummary(err),

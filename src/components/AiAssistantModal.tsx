@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type {
+  AiFoodJob,
   AiPublicStatus,
   AnalyzedFoodDraft,
   AnalyzeFoodResponse,
@@ -30,6 +31,9 @@ interface AiAssistantModalProps {
   selectedDate: string
   aiStatus: AiPublicStatus
   allFoods: FoodItem[]
+  activeJob?: AiFoodJob | null
+  onJobUpdated?: (job: AiFoodJob | null) => void
+  onDismissJob?: (jobId?: string) => Promise<void>
   onClose: () => void
   onSaveItems: (
     items: Array<Partial<DiaryEntry> & { mealType: MealType; date: string; name: string }>,
@@ -57,7 +61,17 @@ type FoodDraft = {
 const IDLE_BARS = [9, 12, 16, 20, 24, 20, 16, 12, 9]
 const ESTIMATE_LABEL = { catalog: 'Оценка по каталогу', assistant: 'Оценка ассистента' } as const
 
-function AnalyzingBanner({ title, subtitle }: { title: string; subtitle: string }) {
+function AnalyzingBanner({
+  title,
+  subtitle,
+  queuePosition,
+  onRunInBackground,
+}: {
+  title: string
+  subtitle: string
+  queuePosition?: number
+  onRunInBackground?: () => void
+}) {
   return (
     <div className="assistant-analyzing" role="status" aria-live="polite">
       <div className="assistant-analyzing-orbit" aria-hidden="true">
@@ -77,7 +91,21 @@ function AnalyzingBanner({ title, subtitle }: { title: string; subtitle: string 
       </div>
       <div className="min-w-0 flex-1">
         <div className="text-[13px] font-bold text-[var(--accent-ink)] leading-snug">{title}</div>
-        <div className="text-[11px] text-[var(--text-secondary)] mt-0.5 leading-snug">{subtitle}</div>
+        <div className="text-[11px] text-[var(--text-secondary)] mt-0.5 leading-snug">
+          {queuePosition && queuePosition > 0
+            ? `Перед вами в очереди: ${queuePosition}. ${subtitle}`
+            : subtitle}
+        </div>
+        {onRunInBackground && (
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <button type="button" onClick={onRunInBackground} className="assistant-bg-minimize">
+              Продолжить в фоне
+            </button>
+            <span className="text-[11px] text-[var(--text-muted)]">
+              Когда будет готово, окно откроется само
+            </span>
+          </div>
+        )}
       </div>
     </div>
   )
@@ -95,6 +123,94 @@ function compressImageDataUrl(source: HTMLVideoElement | HTMLImageElement, maxSi
   if (!ctx) return ''
   ctx.drawImage(source, 0, 0, canvas.width, canvas.height)
   return canvas.toDataURL('image/jpeg', 0.78)
+}
+
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result || ''))
+    reader.onerror = () => reject(new Error('Не удалось прочитать аудиозапись'))
+    reader.readAsDataURL(blob)
+  })
+}
+
+function encodeMono16kWavBase64(audioBuffer: AudioBuffer): string {
+  const targetRate = 16000
+  const sourceRate = audioBuffer.sampleRate || targetRate
+  const channels = audioBuffer.numberOfChannels || 1
+  const sourceLen = audioBuffer.length
+  const mono = new Float32Array(sourceLen)
+  for (let ch = 0; ch < channels; ch++) {
+    const data = audioBuffer.getChannelData(ch)
+    for (let i = 0; i < sourceLen; i++) mono[i] += data[i] / channels
+  }
+  const ratio = sourceRate / targetRate
+  const targetLen = Math.max(1, Math.round(sourceLen / ratio))
+  const pcm = new Int16Array(targetLen)
+  for (let i = 0; i < targetLen; i++) {
+    const srcIdx = Math.min(sourceLen - 1, Math.floor(i * ratio))
+    const sample = Math.max(-1, Math.min(1, mono[srcIdx]))
+    pcm[i] = sample < 0 ? Math.round(sample * 32768) : Math.round(sample * 32767)
+  }
+  const wavBytes = new ArrayBuffer(44 + pcm.length * 2)
+  const view = new DataView(wavBytes)
+  const writeStr = (offset: number, value: string) => {
+    for (let i = 0; i < value.length; i++) view.setUint8(offset + i, value.charCodeAt(i))
+  }
+  writeStr(0, 'RIFF')
+  view.setUint32(4, 36 + pcm.length * 2, true)
+  writeStr(8, 'WAVE')
+  writeStr(12, 'fmt ')
+  view.setUint32(16, 16, true)
+  view.setUint16(20, 1, true)
+  view.setUint16(22, 1, true)
+  view.setUint32(24, targetRate, true)
+  view.setUint32(28, targetRate * 2, true)
+  view.setUint16(32, 2, true)
+  view.setUint16(34, 16, true)
+  writeStr(36, 'data')
+  view.setUint32(40, pcm.length * 2, true)
+  for (let i = 0; i < pcm.length; i++) view.setInt16(44 + i * 2, pcm[i], true)
+
+  const bytes = new Uint8Array(wavBytes)
+  let binary = ''
+  const chunk = 0x8000
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk))
+  }
+  return btoa(binary)
+}
+
+async function encodeAudioBlobForTranscribe(blob: Blob): Promise<{ audioBase64: string; format: string }> {
+  const AudioCtx = window.AudioContext || (window as any).webkitAudioContext
+  if (AudioCtx) {
+    let ctx: AudioContext | null = null
+    try {
+      ctx = new AudioCtx()
+      const arrayBuffer = await blob.arrayBuffer()
+      const decoded = await ctx.decodeAudioData(arrayBuffer.slice(0))
+      return { audioBase64: encodeMono16kWavBase64(decoded), format: 'wav' }
+    } catch {
+      // Если браузер не декодировал формат, отправим исходный контейнер
+    } finally {
+      try {
+        await ctx?.close()
+      } catch {
+        // ignore
+      }
+    }
+  }
+  const dataUrl = await blobToDataUrl(blob)
+  const base64 = dataUrl.replace(/^data:[^;]+;base64,/i, '')
+  const mime = (blob.type || '').toLowerCase()
+  const format = mime.includes('mp4') || mime.includes('m4a')
+    ? 'mp4'
+    : mime.includes('ogg')
+      ? 'ogg'
+      : mime.includes('wav')
+        ? 'wav'
+        : 'webm'
+  return { audioBase64: base64, format }
 }
 
 function fileToCompressedDataUrl(file: File): Promise<string> {
@@ -122,6 +238,9 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
   selectedDate,
   aiStatus,
   allFoods,
+  activeJob,
+  onJobUpdated,
+  onDismissJob,
   onClose,
   onSaveItems,
   onDeleteItems,
@@ -135,6 +254,13 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
   const bodyRef = useRef<HTMLDivElement>(null)
   const voiceInputRef = useRef<HTMLTextAreaElement>(null)
   const draftsByMode = useRef<Partial<Record<FoodInputMode, FoodDraft>>>({})
+  const handledJobIdRef = useRef<string | null>(null)
+  const pendingJobContextRef = useRef<{
+    isClarification?: boolean
+    useAiHistory?: boolean
+    previousIds: string[]
+    sourceKind: DiaryEntry['source']
+  } | null>(null)
 
   useEffect(() => {
     const dialog = dialogRef.current
@@ -163,6 +289,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
   const [soundActive, setSoundActive] = useState(false)
   const [hasLiveMeter, setHasLiveMeter] = useState(false)
   const [loading, setLoading] = useState(false)
+  const [transcribingVoice, setTranscribingVoice] = useState(false)
   const [clarifying, setClarifying] = useState(false)
   const [errorMsg, setErrorMsg] = useState('')
   const [savingDraft, setSavingDraft] = useState(false)
@@ -221,8 +348,10 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
   const barcodeFileRef = useRef<HTMLInputElement | null>(null)
   const barcodeReadingRef = useRef<AbortController | null>(null)
   const recognitionRef = useRef<any>(null)
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null)
   const voicePermissionRef = useRef<AbortController | null>(null)
   const silenceTimerRef = useRef<number | null>(null)
+  const voiceMaxTimerRef = useRef<number | null>(null)
   const voiceAbortRef = useRef(false)
   const audioCtxRef = useRef<AudioContext | null>(null)
   const audioStreamRef = useRef<MediaStream | null>(null)
@@ -231,9 +360,13 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
 
   useEffect(() => {
     const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
-    setSpeechSupported(Boolean(SpeechRec))
+    const hasRecorder =
+      typeof window !== 'undefined' &&
+      typeof MediaRecorder !== 'undefined' &&
+      Boolean(navigator.mediaDevices?.getUserMedia)
+    setSpeechSupported(Boolean(SpeechRec || (hasRecorder && aiStatus.configured)))
     setSecureContextOk(typeof window === 'undefined' ? true : window.isSecureContext !== false)
-  }, [])
+  }, [aiStatus.configured])
 
   const stopAudioMeter = () => {
     if (audioRafRef.current) {
@@ -259,7 +392,11 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     setBarLevels(IDLE_BARS)
   }
 
-  const startAudioMeter = async (recognition: object, providedStream?: MediaStream) => {
+  const startAudioMeter = async (
+    owner: object,
+    providedStream?: MediaStream,
+    onAudioActivity?: (avgLevel: number) => void,
+  ) => {
     stopAudioMeter()
     if (!providedStream && !navigator.mediaDevices?.getUserMedia) return
     try {
@@ -267,7 +404,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
         audio: { echoCancellation: true, noiseSuppression: true },
         video: false,
       })
-      if (recognitionRef.current !== recognition) {
+      if (recognitionRef.current !== owner && mediaRecorderRef.current !== owner) {
         for (const track of stream.getTracks()) track.stop()
         return
       }
@@ -303,6 +440,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
         const avg = sum / indices.length
         setSoundActive(avg > 14 || speechBurst)
         setBarLevels(nextBars)
+        onAudioActivity?.(avg)
         audioRafRef.current = requestAnimationFrame(tick)
       }
       audioRafRef.current = requestAnimationFrame(tick)
@@ -316,6 +454,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     analysisEpoch.current++
     draftsByMode.current = {}
     setLoading(false)
+    setTranscribingVoice(false)
     setClarifying(false)
     setSaveError('')
     setTextInput(initialQuery && open ? initialQuery : '')
@@ -326,6 +465,9 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     setBarcodeInput('')
     setBarcodeSaved(false)
     if (!open) {
+      if (!activeJob || activeJob.status === 'queued' || activeJob.status === 'processing') {
+        handledJobIdRef.current = null
+      }
       stopCamera()
       stopListening(true)
       setCapturedImage(null)
@@ -338,6 +480,34 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
       setBarcodeProduct(null)
       return
     }
+
+    if (!initialQuery && activeJob && (initialMode === activeJob.mode || activeJob.status === 'completed' || activeJob.status === 'failed')) {
+      const nextMealHint = mealHint || activeJob.mealHint
+      setMode(activeJob.mode)
+      setMealChoice(nextMealHint || 'auto')
+      setChosenMeal(nextMealHint || guessMealBySchedule(schedule))
+      setAutoLog(aiStatus.autoLog)
+      if (activeJob.mode === 'camera') {
+        setCapturedImage(activeJob.imageBase64 || null)
+        setPhotoCaption(activeJob.queryText || '')
+      } else {
+        setCapturedImage(null)
+        setTextInput(activeJob.queryText || '')
+      }
+      setLastQueryText(activeJob.queryText || '')
+      setResult(null)
+      setDraftItems([])
+      setHistory([])
+      setAutoSavedIds([])
+      setManualSaved(false)
+      setErrorMsg('')
+      if (activeJob.status === 'queued' || activeJob.status === 'processing') {
+        setLoading(true)
+      }
+      return
+    }
+
+    handledJobIdRef.current = null
     setMode(initialMode)
     setMealChoice(mealHint || 'auto')
     setChosenMeal(mealHint || guessMealBySchedule(schedule))
@@ -405,6 +575,30 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     setCameraOpening(false)
   }
 
+  const applyCameraAutoFocus = async (stream: MediaStream | null, pulseSingleShot = false) => {
+    const track = stream?.getVideoTracks?.()[0]
+    if (!track || typeof track.applyConstraints !== 'function') return
+    try {
+      const caps = typeof track.getCapabilities === 'function'
+        ? (track.getCapabilities() as { focusMode?: string[] })
+        : undefined
+      const modes = Array.isArray(caps?.focusMode) ? caps.focusMode : []
+      if (pulseSingleShot && modes.includes('single-shot')) {
+        await track.applyConstraints({ advanced: [{ focusMode: 'single-shot' } as MediaTrackConstraintSet] })
+      }
+      if (modes.includes('continuous')) {
+        await track.applyConstraints({ advanced: [{ focusMode: 'continuous' } as MediaTrackConstraintSet] })
+      }
+    } catch {
+      // Устройство может не поддерживать ручное управление фокусом
+    }
+  }
+
+  const refocusCamera = () => {
+    if (!cameraActive || !streamRef.current) return
+    void applyCameraAutoFocus(streamRef.current, true)
+  }
+
   const startCamera = async () => {
     setCameraError('')
     if (!secureContextOk) {
@@ -423,8 +617,13 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     try {
       await requestMaxCameraAccess(permission.signal)
       permission.signal.throwIfAborted()
+      const isBarcodeMode = mode === 'barcode'
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: mode === 'barcode' ? 'environment' : facingMode, width: { ideal: 1280 }, height: { ideal: 960 } },
+        video: {
+          facingMode: isBarcodeMode ? { ideal: 'environment' } : facingMode,
+          width: { ideal: isBarcodeMode ? 1920 : 1280 },
+          height: { ideal: isBarcodeMode ? 1080 : 960 },
+        },
         audio: false,
       })
       const video = videoRef.current
@@ -435,6 +634,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
       streamRef.current = stream
       video.srcObject = stream
       await video.play()
+      void applyCameraAutoFocus(stream)
       if (request === cameraEpoch.current) setCameraActive(true)
     } catch (error) {
       if (request !== cameraEpoch.current) return
@@ -455,6 +655,10 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
       window.clearTimeout(silenceTimerRef.current)
       silenceTimerRef.current = null
     }
+    if (voiceMaxTimerRef.current !== null) {
+      window.clearTimeout(voiceMaxTimerRef.current)
+      voiceMaxTimerRef.current = null
+    }
   }
 
   const stopListening = (abort = false) => {
@@ -463,6 +667,16 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     clearVoiceSilenceTimer()
     voiceAbortRef.current = abort
     try {
+      const recorder = mediaRecorderRef.current
+      if (recorder) {
+        if (abort) mediaRecorderRef.current = null
+        if (recorder.state !== 'inactive') {
+          recorder.stop()
+          if (!abort) return
+        } else {
+          mediaRecorderRef.current = null
+        }
+      }
       const recognition = recognitionRef.current
       if (abort) {
         recognitionRef.current = null
@@ -473,6 +687,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
       }
     } catch {
       recognitionRef.current = null
+      mediaRecorderRef.current = null
     }
     setListeningTarget(null)
     stopAudioMeter()
@@ -484,29 +699,38 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
       return
     }
     const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
-    if (!SpeechRec) {
-      setErrorMsg('Голосовой ввод поддерживается в Chrome, Edge и Safari. Можно просто написать текстом.')
+    const hasRecorder = typeof MediaRecorder !== 'undefined' && Boolean(navigator.mediaDevices?.getUserMedia)
+    const inMax = Boolean(getMaxLaunchData())
+    const useServerAudioRecorder = Boolean(aiStatus.configured && hasRecorder && (inMax || !SpeechRec))
+    if (!SpeechRec && !useServerAudioRecorder) {
+      setErrorMsg('Голосовой ввод поддерживается в Chrome, Edge, Safari и MAX. Можно просто написать текстом.')
       return
     }
-    if (listening || voicePermissionRef.current || recognitionRef.current) {
+    if (listening || voicePermissionRef.current || recognitionRef.current || mediaRecorderRef.current) {
       stopListening(false)
       return
     }
+    if (transcribingVoice) return
     setErrorMsg('')
     voiceAbortRef.current = false
     setListeningTarget(target)
 
     let stream: MediaStream | undefined
-    if (getMaxLaunchData()) {
+    if (inMax || useServerAudioRecorder) {
       const permission = new AbortController()
       voicePermissionRef.current = permission
       try {
-        await requestMaxMicrophoneAccess(permission.signal)
-        permission.signal.throwIfAborted()
-        if (!navigator.mediaDevices?.getUserMedia) {
-          throw new Error('В этом окне MAX микрофон недоступен. Введите блюдо текстом или попробуйте другой клиент MAX.')
+        if (inMax) {
+          await requestMaxMicrophoneAccess(permission.signal)
+          permission.signal.throwIfAborted()
         }
-        stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+        if (!navigator.mediaDevices?.getUserMedia) {
+          throw new Error('В этом окне микрофон недоступен. Введите блюдо текстом.')
+        }
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true },
+          video: false,
+        })
         if (permission.signal.aborted) {
           for (const track of stream.getTracks()) track.stop()
           return
@@ -526,29 +750,146 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
       }
     }
 
-    const rec = new SpeechRec()
-    rec.lang = 'ru-RU'
-    rec.interimResults = true
-    rec.continuous = true
-    recognitionRef.current = rec
-    void startAudioMeter(rec, stream)
-
     const scheduleSilenceStop = (ms: number) => {
-      clearVoiceSilenceTimer()
+      if (silenceTimerRef.current !== null) {
+        window.clearTimeout(silenceTimerRef.current)
+      }
       silenceTimerRef.current = window.setTimeout(() => {
         stopListening(false)
       }, ms)
     }
+
+    if (useServerAudioRecorder && stream) {
+      const activeStream = stream
+      const preferredMimes = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus']
+      const chosenMime = preferredMimes.find((mime) => {
+        try {
+          return typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported(mime)
+        } catch {
+          return false
+        }
+      })
+      let recorder: MediaRecorder
+      try {
+        recorder = chosenMime ? new MediaRecorder(activeStream, { mimeType: chosenMime }) : new MediaRecorder(activeStream)
+      } catch {
+        for (const track of activeStream.getTracks()) track.stop()
+        setListeningTarget(null)
+        setErrorMsg('Не удалось запустить запись голоса в этом окне. Введите блюдо текстом.')
+        return
+      }
+
+      const chunks: Blob[] = []
+      const recordEpoch = analysisEpoch.current
+      let heardSpeech = false
+      mediaRecorderRef.current = recorder
+
+      recorder.ondataavailable = (event) => {
+        if (event.data && event.data.size > 0) chunks.push(event.data)
+      }
+      recorder.onerror = () => {
+        if (mediaRecorderRef.current !== recorder) return
+        mediaRecorderRef.current = null
+        clearVoiceSilenceTimer()
+        setListeningTarget(null)
+        stopAudioMeter()
+        setErrorMsg('Не удалось записать голос. Попробуйте ещё раз или введите блюдо текстом.')
+      }
+      recorder.onstop = async () => {
+        if (mediaRecorderRef.current === recorder) mediaRecorderRef.current = null
+        clearVoiceSilenceTimer()
+        setListeningTarget(null)
+        stopAudioMeter()
+        for (const track of activeStream.getTracks()) track.stop()
+        if (voiceAbortRef.current || recordEpoch !== analysisEpoch.current) return
+        const blob = new Blob(chunks, { type: recorder.mimeType || chosenMime || 'audio/webm' })
+        if (blob.size < 400) {
+          setErrorMsg('Не удалось расслышать фразу. Попробуйте сказать ближе к микрофону или введите текстом.')
+          return
+        }
+        setTranscribingVoice(true)
+        setErrorMsg('')
+        try {
+          const encoded = await encodeAudioBlobForTranscribe(blob)
+          if (recordEpoch !== analysisEpoch.current) return
+          const { text } = await api.transcribeAudio(encoded)
+          if (recordEpoch !== analysisEpoch.current) return
+          const spoken = (text || '').trim()
+          if (!spoken) {
+            setErrorMsg('Не удалось расслышать фразу. Попробуйте сказать ближе к микрофону или введите текстом.')
+            return
+          }
+          if (target === 'main') {
+            setTextInput(spoken)
+            void runAnalysis({ text: spoken, textSource: 'voice' })
+          } else {
+            setClarifyInput(spoken)
+            void handleClarifySubmit(spoken)
+          }
+        } catch (err) {
+          if (recordEpoch !== analysisEpoch.current) return
+          const raw = err instanceof Error ? err.message : ''
+          setErrorMsg(raw || 'Не удалось расшифровать голос. Попробуйте ещё раз или введите блюдо текстом.')
+        } finally {
+          if (recordEpoch === analysisEpoch.current) setTranscribingVoice(false)
+        }
+      }
+
+      // Ждём до 8 секунд начала речи и автоматически останавливаемся через 2.8 с тишины после речи
+      scheduleSilenceStop(8000)
+      voiceMaxTimerRef.current = window.setTimeout(() => {
+        stopListening(false)
+      }, 22000)
+
+      void startAudioMeter(recorder, stream, (avg) => {
+        if (avg > 15) {
+          heardSpeech = true
+          scheduleSilenceStop(2800)
+        } else if (heardSpeech && silenceTimerRef.current === null) {
+          scheduleSilenceStop(2800)
+        }
+      })
+
+      try {
+        recorder.start(250)
+      } catch {
+        mediaRecorderRef.current = null
+        clearVoiceSilenceTimer()
+        setListeningTarget(null)
+        stopAudioMeter()
+        for (const track of stream.getTracks()) track.stop()
+        setErrorMsg('Не удалось начать запись голоса. Введите блюдо текстом.')
+      }
+      return
+    }
+
+    // Если открывали тестовый поток для проверки разрешения MAX, освобождаем микрофон перед SpeechRecognition
+    if (stream) {
+      for (const track of stream.getTracks()) track.stop()
+      stream = undefined
+    }
+
+    const isMobileUa = typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '')
+    const rec = new SpeechRec()
+    rec.lang = 'ru-RU'
+    rec.interimResults = true
+    rec.continuous = !isMobileUa
+    recognitionRef.current = rec
+    if (!isMobileUa) {
+      void startAudioMeter(rec)
+    }
+
     // Ждём до 8 секунд до первой фразы, чтобы пользователь успел собраться с мыслями
     scheduleSilenceStop(8000)
 
     let latestTranscript = ''
+    let hadError = false
     rec.onresult = (event: any) => {
       if (recognitionRef.current !== rec) return
       speechBurstUntilRef.current = Date.now() + 550
       setSoundActive(true)
-      // Завершаем диктовку через две секунды после последнего результата распознавания.
-      scheduleSilenceStop(2000)
+      // Завершаем диктовку через 2.5 секунды после последнего результата распознавания.
+      scheduleSilenceStop(2500)
       let nextFinal = ''
       let lastPiece = ''
       let interim = ''
@@ -578,6 +919,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     }
     rec.onerror = (event: { error: string }) => {
       if (recognitionRef.current !== rec) return
+      hadError = true
       recognitionRef.current = null
       clearVoiceSilenceTimer()
       setListeningTarget(null)
@@ -586,6 +928,8 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
         setErrorMsg('Клиент не разрешил диктовку. Проверьте доступ к микрофону в браузере или MAX либо введите блюдо текстом.')
       } else if (event.error === 'audio-capture' || event.error === 'network') {
         setErrorMsg('Не удалось запустить распознавание речи. Проверьте микрофон и соединение либо введите блюдо текстом.')
+      } else if (event.error === 'no-speech') {
+        setErrorMsg('Не удалось расслышать фразу. Попробуйте сказать ближе к микрофону или введите текстом.')
       }
     }
     rec.onend = () => {
@@ -597,15 +941,15 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
       if (voiceAbortRef.current) return
       const spoken = latestTranscript.trim()
       if (spoken && target === 'main') {
-        void runAnalysis({ text: spoken })
+        void runAnalysis({ text: spoken, textSource: 'voice' })
       } else if (spoken && target === 'clarify') {
         void handleClarifySubmit(spoken)
+      } else if (!hadError) {
+        setErrorMsg('Не удалось расслышать фразу. Попробуйте сказать ближе к микрофону или введите текстом.')
       }
     }
     try {
-      const track = stream?.getAudioTracks()[0]
-      if (track) rec.start(track)
-      else rec.start()
+      rec.start()
     } catch {
       recognitionRef.current = null
       clearVoiceSilenceTimer()
@@ -648,8 +992,95 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     if (epoch !== analysisEpoch.current) return
     setAutoSavedIds(created.map((c) => c.id))
     setManualSaved(true)
+    if (activeJob && (activeJob.status === 'completed' || activeJob.status === 'failed')) {
+      void onDismissJob?.(activeJob.id)
+    }
     onNotify?.(`Записано в «${MEAL_LABELS[response.mealType]}» (${response.items.length} поз.)`)
   }
+
+  const applyAnalysisResponse = async (
+    rawResponse: AnalyzeFoodResponse,
+    ctx: {
+      queryText: string
+      imageToSend?: string
+      isClarification?: boolean
+      useAiHistory?: boolean
+      sourceKind: DiaryEntry['source']
+      previousIds: string[]
+      epoch: number
+    },
+  ) => {
+    if (ctx.epoch !== analysisEpoch.current) return
+    const response = mealChoice !== 'auto'
+      ? { ...rawResponse, mealType: mealChoice }
+      : rawResponse
+    const respWithTotals = response as AnalyzeFoodResponse & { catalogTotal?: number; communityCount?: number }
+    if (respWithTotals.catalogTotal !== undefined) {
+      onCatalogUpdated?.(respWithTotals.catalogTotal, respWithTotals.communityCount)
+    }
+
+    const historyItems = [
+      ...response.items.map((item) => `${item.name}, ${item.grams} г`),
+      ...(response.unresolvedItems ?? []).map(({ name, location }) =>
+        `Требует уточнения: ${name}${location ? ` (${location})` : ''}`),
+    ]
+    const nextHistory: HistoryTurn[] = [
+      ...(ctx.isClarification && ctx.useAiHistory ? history : []),
+      {
+        role: 'user',
+        text: ctx.queryText || 'Фото блюда',
+        imageBase64: !ctx.isClarification ? ctx.imageToSend : undefined,
+      },
+      { role: 'assistant', text: historyItems.join('; ') || response.clarificationQuestion },
+    ]
+
+    setHistory(nextHistory)
+    setResult(response)
+    setDraftItems(response.items)
+    setChosenMeal(response.mealType)
+
+    await persistAutoLogIfReady(response, ctx.sourceKind, ctx.imageToSend || null, ctx.previousIds, ctx.epoch)
+  }
+
+  useEffect(() => {
+    if (!open || !activeJob) return
+    if (activeJob.status === 'queued' || activeJob.status === 'processing') {
+      if (mode === activeJob.mode) setLoading(true)
+      return
+    }
+    if (handledJobIdRef.current === activeJob.id) return
+    handledJobIdRef.current = activeJob.id
+    const pending = pendingJobContextRef.current
+    pendingJobContextRef.current = null
+    setLoading(false)
+    setTranscribingVoice(false)
+    setClarifying(false)
+
+    if (activeJob.status === 'completed' && activeJob.result) {
+      setMode(activeJob.mode)
+      if (activeJob.mode === 'camera' && activeJob.imageBase64) {
+        setCapturedImage((prev) => prev || activeJob.imageBase64 || null)
+      }
+      void applyAnalysisResponse(activeJob.result, {
+        queryText: activeJob.queryText || '',
+        imageToSend: activeJob.imageBase64 || undefined,
+        isClarification: pending?.isClarification,
+        useAiHistory: pending?.useAiHistory ?? true,
+        sourceKind: pending?.sourceKind ?? (activeJob.mode === 'camera' ? 'camera' : 'voice'),
+        previousIds: pending?.previousIds ?? [],
+        epoch: analysisEpoch.current,
+      })
+      return
+    }
+
+    if (activeJob.status === 'failed') {
+      setMode(activeJob.mode)
+      if (activeJob.mode === 'camera' && activeJob.imageBase64) {
+        setCapturedImage((prev) => prev || activeJob.imageBase64 || null)
+      }
+      setErrorMsg(activeJob.errorMessage || 'Ассистент сейчас временно недоступен, повторите попытку чуть позже.')
+    }
+  }, [open, activeJob, mode])
 
   const runAnalysis = async (opts: {
     text?: string
@@ -825,12 +1256,16 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     const isRefining = Boolean((opts.isClarification || opts.forceAi) && result)
     const previousIds = sameDraft ? autoSavedIds : []
     if (!sameDraft) setAutoSavedIds([])
+    if (activeJob && (activeJob.status === 'completed' || activeJob.status === 'failed')) {
+      void onDismissJob?.(activeJob.id)
+    }
     setClarifying(isRefining)
     setLoading(true)
     setErrorMsg('')
     setSaveError('')
     setManualSaved(false)
 
+    let startedBackgroundJob = false
     try {
       const sugar = opts.isClarification ? allFoods.find((food) => food.id === 'des-sugar') : undefined
       const sugarUpdated = sugar ? updateTeaSugarFromText(queryText, baseDrafts, sugar) : undefined
@@ -838,8 +1273,9 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
         ? { ...result, mealType: chosenMeal, items: sugarUpdated, summary: 'Количество сахара обновлено.' }
         : trySwapAlternativeFromText()
 
-      const requestAssistantAnalysis = () =>
-        api.analyzeFood({
+      const requestAssistantAnalysis = async (): Promise<AnalyzeFoodResponse | null> => {
+        const { job } = await api.startAiFoodJob({
+          mode: imageToSend ? 'camera' : 'voice',
           imageBase64: imageToSend,
           text: queryText,
           history: effectiveHistory,
@@ -858,10 +1294,33 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
           localHour: currentNow.getHours(),
           localMinutes,
         })
+        if (job.status === 'queued' || job.status === 'processing') {
+          startedBackgroundJob = true
+          handledJobIdRef.current = null
+          pendingJobContextRef.current = {
+            isClarification: opts.isClarification,
+            useAiHistory: useAi,
+            previousIds,
+            sourceKind,
+          }
+          onJobUpdated?.({ ...job, imageBase64: imageToSend || job.imageBase64 || null })
+          return null
+        }
+        if (epoch !== analysisEpoch.current) return null
+        if (job.status === 'completed' && job.result) {
+          handledJobIdRef.current = job.id
+          onJobUpdated?.({ ...job, imageBase64: imageToSend || job.imageBase64 || null })
+          return job.result
+        }
+        handledJobIdRef.current = job.id
+        onJobUpdated?.(null)
+        throw new Error(job.errorMessage || 'Ассистент сейчас временно недоступен, повторите попытку чуть позже.')
+      }
 
       if (!response && useAi) {
         try {
           response = await requestAssistantAnalysis()
+          if (startedBackgroundJob) return
         } catch (aiErr) {
           if (opts.forceAi && !opts.isClarification && !imageToSend && result && queryText === lastQueryText) {
             throw aiErr
@@ -875,8 +1334,8 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
               clarificationQuestion: resolvedLocal.allSegmentsMatched
                 ? imageToSend
                   ? 'Фото не удалось распознать. Проверьте блюда и порции, подобранные по подписи.'
-                  : 'Ассистент временно недоступен. Проверьте блюда и порции, подобранные по базе, перед сохранением.'
-                : 'Ассистент сейчас недоступен, а в базе не нашлось точного совпадения. Уточните состав и вес или выберите блюдо вручную.',
+                  : 'Ассистент сейчас временно недоступен. Проверьте блюда и порции, подобранные по базе, перед сохранением.'
+                : 'Ассистент сейчас временно недоступен, повторите попытку чуть позже или уточните состав вручную.',
             }
           } else {
             throw aiErr
@@ -897,9 +1356,13 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
           }
         } else if (queryText && aiStatus.configured && !response.allSegmentsMatched) {
           try {
-            response = await requestAssistantAnalysis()
+            const aiResponse = await requestAssistantAnalysis()
+            if (startedBackgroundJob) return
+            if (aiResponse) response = aiResponse
           } catch (aiErr) {
-            const reason = aiErr instanceof Error ? aiErr.message : 'Ассистент сейчас недоступен.'
+            const reason = aiErr instanceof Error
+              ? aiErr.message
+              : 'Ассистент сейчас временно недоступен, повторите попытку чуть позже.'
             response = {
               ...response,
               needsClarification: true,
@@ -911,44 +1374,27 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
         }
       }
 
-      if (epoch !== analysisEpoch.current) return
-      const respWithTotals = response as AnalyzeFoodResponse & { catalogTotal?: number; communityCount?: number }
-      if (respWithTotals.catalogTotal !== undefined) {
-        onCatalogUpdated?.(respWithTotals.catalogTotal, respWithTotals.communityCount)
-      }
-
-      if (mealChoice !== 'auto') response.mealType = mealChoice
-      const historyItems = [
-        ...response.items.map((item) => `${item.name}, ${item.grams} г`),
-        ...(response.unresolvedItems ?? []).map(({ name, location }) =>
-          `Требует уточнения: ${name}${location ? ` (${location})` : ''}`),
-      ]
-      const nextHistory: HistoryTurn[] = [
-        ...(opts.isClarification && useAi ? history : []),
-        { role: 'user', text: queryText || 'Фото блюда', imageBase64: !opts.isClarification ? imageToSend : undefined },
-        { role: 'assistant', text: historyItems.join('; ') || response.clarificationQuestion },
-      ]
-
-      setHistory(nextHistory)
-      setResult(response)
-      setDraftItems(response.items)
-      setChosenMeal(response.mealType)
-
-      await persistAutoLogIfReady(response, sourceKind, imageToSend || null, previousIds, epoch)
+      if (!response || epoch !== analysisEpoch.current) return
+      await applyAnalysisResponse(response, {
+        queryText,
+        imageToSend,
+        isClarification: opts.isClarification,
+        useAiHistory: useAi,
+        sourceKind,
+        previousIds,
+        epoch,
+      })
     } catch (err) {
       if (epoch !== analysisEpoch.current) return
       const rawMsg = err instanceof Error ? err.message : ''
-      const friendlyMsg = /aborted|timeout|таймаут|превышено время|не ответил вовремя|не успел ответить вовремя/i.test(rawMsg)
-        ? imageToSend
-          ? 'Ассистент не успел распознать фото вовремя. Попробуйте добавить короткую подпись или повторить анализ.'
-          : 'Ассистент не успел завершить разбор вовремя. Можно повторить запрос или выбрать блюдо из базы.'
-        : rawMsg || 'Не удалось выполнить разбор'
-      const code = (err as { code?: string } | undefined)?.code
-      setErrorMsg(imageToSend && code === 'AI_RATE_LIMIT'
-        ? `${friendlyMsg} Можно добавить подпись к фото, чтобы подобрать продукты по тексту.`
-        : friendlyMsg)
+      const friendlyMsg = /failed to fetch|load failed|networkerror|network request failed/i.test(rawMsg)
+        ? 'Нет связи с сервером. Проверьте интернет и повторите попытку.'
+        : /aborted|timeout|таймаут|превышено время|не ответил вовремя|не успел ответить вовремя|перегружен|rate/i.test(rawMsg)
+          ? 'Ассистент сейчас временно недоступен, повторите попытку чуть позже.'
+          : rawMsg || 'Ассистент сейчас временно недоступен, повторите попытку чуть позже.'
+      setErrorMsg(friendlyMsg)
     } finally {
-      if (epoch === analysisEpoch.current) {
+      if (epoch === analysisEpoch.current && !startedBackgroundJob) {
         setLoading(false)
         setClarifying(false)
       }
@@ -1138,28 +1584,59 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     const request = cameraEpoch.current
     let timer: number | undefined
     let stopped = false
+    let frameIndex = 0
     const active = () => !stopped && request === cameraEpoch.current
 
     const scan = async () => {
       try {
         if (video.readyState >= 2 && video.videoWidth && video.videoHeight) {
-          const scale = Math.min(1, 960 / Math.max(video.videoWidth, video.videoHeight))
-          const width = Math.round(video.videoWidth * scale)
-          const height = Math.round(video.videoHeight * scale)
-          if (canvas.width !== width) canvas.width = width
-          if (canvas.height !== height) canvas.height = height
-          context.drawImage(video, 0, 0, width, height)
-          const { scanProductCode } = await import('@/lib/productScanner')
+          const { scanProductCode, scanProductCodeFromVideo } = await import('@/lib/productScanner')
           if (!active()) return
-          const { code, unrecognized } = await scanProductCode(context.getImageData(0, 0, width, height))
+
+          // 1. Сначала пробуем быстрый аппаратный сканер браузера (Android Chrome / WebView)
+          const nativeRes = await scanProductCodeFromVideo(video)
+          if (!active()) return
+          if (nativeRes.code) {
+            void handleBarcodeLookup(nativeRes.code)
+            return
+          }
+
+          // 2. Затем ZXing в высоком разрешении (чередуем центральную область прицела и полный кадр)
+          const vw = video.videoWidth
+          const vh = video.videoHeight
+          const scanCrop = frameIndex % 2 === 0
+          frameIndex += 1
+          if (scanCrop) {
+            const cropW = Math.round(vw * 0.86)
+            const cropH = Math.round(vh * 0.54)
+            const sx = Math.round((vw - cropW) / 2)
+            const sy = Math.round((vh - cropH) / 2)
+            const scale = Math.min(1, 1440 / Math.max(cropW, cropH))
+            const width = Math.max(1, Math.round(cropW * scale))
+            const height = Math.max(1, Math.round(cropH * scale))
+            if (canvas.width !== width) canvas.width = width
+            if (canvas.height !== height) canvas.height = height
+            context.drawImage(video, sx, sy, cropW, cropH, 0, 0, width, height)
+          } else {
+            const scale = Math.min(1, 1440 / Math.max(vw, vh))
+            const width = Math.max(1, Math.round(vw * scale))
+            const height = Math.max(1, Math.round(vh * scale))
+            if (canvas.width !== width) canvas.width = width
+            if (canvas.height !== height) canvas.height = height
+            context.drawImage(video, 0, 0, width, height)
+          }
+
+          const { code, unrecognized } = await scanProductCode(context.getImageData(0, 0, canvas.width, canvas.height))
           if (!active()) return
           if (code) {
             void handleBarcodeLookup(code)
             return
           }
-          if (unrecognized) setCameraError('Наведите камеру на код товара с упаковки.')
+          if (unrecognized || nativeRes.unrecognized) {
+            setCameraError('Наведите камеру на код товара с упаковки.')
+          }
         }
-        if (active()) timer = window.setTimeout(scan, 280)
+        if (active()) timer = window.setTimeout(scan, 220)
       } catch {
         if (!active()) return
         stopCamera()
@@ -1269,6 +1746,9 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
       )
       setAutoSavedIds(created.map((c) => c.id))
       setManualSaved(true)
+      if (activeJob && (activeJob.status === 'completed' || activeJob.status === 'failed')) {
+        void onDismissJob?.(activeJob.id)
+      }
     } catch (error) {
       setManualSaved(false)
       setSaveError(error instanceof Error ? error.message : 'Не удалось записать в дневник')
@@ -1326,7 +1806,11 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
 
   const resetPhoto = () => {
     analysisEpoch.current++
+    if (activeJob && (activeJob.status === 'completed' || activeJob.status === 'failed')) {
+      void onDismissJob?.(activeJob.id)
+    }
     setLoading(false)
+    setTranscribingVoice(false)
     setClarifying(false)
     setCapturedImage(null)
     setPhotoCaption('')
@@ -1342,10 +1826,22 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     setBarcodeProduct(null)
   }
 
+  const handleModalClose = () => {
+    if (saving) return
+    if (activeJob && (activeJob.status === 'completed' || activeJob.status === 'failed')) {
+      void onDismissJob?.(activeJob.id)
+    }
+    onClose()
+  }
+
   const switchMode = (nextMode: 'camera' | 'voice' | 'barcode') => {
     if (nextMode === mode) return
     analysisEpoch.current++
+    if (activeJob && (activeJob.status === 'completed' || activeJob.status === 'failed')) {
+      void onDismissJob?.(activeJob.id)
+    }
     setLoading(false)
+    setTranscribingVoice(false)
     setClarifying(false)
     if (listening) stopListening(true)
     if (mode !== 'barcode') {
@@ -1439,7 +1935,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
             </div>
           </div>
 
-          <button type="button" onClick={onClose} disabled={saving} className="icon-btn assistant-close" aria-label="Закрыть" autoFocus>
+          <button type="button" onClick={handleModalClose} disabled={saving} className="icon-btn assistant-close" aria-label="Закрыть" autoFocus>
             <KaloriumIcon name="zakryt" className="w-4 h-4" />
           </button>
         </div>
@@ -1718,8 +2214,14 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                 </div>
 
                 {!loading && (
-                  mainListening ? (
-                    <span className="sr-only" role="status">Микрофон включён</span>
+                  transcribingVoice ? (
+                    <div className="text-sm font-bold text-[var(--accent-ink)]" role="status">
+                      Расшифровываем вашу речь…
+                    </div>
+                  ) : mainListening ? (
+                    <div className="text-sm font-bold text-[var(--accent-ink)]" role="status">
+                      Слушаю… Нажмите микрофон, когда закончите
+                    </div>
                   ) : (
                     <div className="text-sm font-bold text-[var(--text-primary)]">
                       {!secureContextOk
@@ -1790,12 +2292,17 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
           {/* РЕЖИМ ШТРИХКОД */}
           {mode === 'barcode' && (
             <div className="space-y-3">
-              <div className={`scan-stage barcode-stage ${cameraActive ? 'is-live' : ''}`}>
+              <div
+                className={`scan-stage barcode-stage ${cameraActive ? 'is-live' : ''}`}
+                onClick={cameraActive ? refocusCamera : undefined}
+              >
                 <video ref={videoRef} autoPlay playsInline muted className={cameraActive ? '' : 'invisible'} />
                 {cameraActive ? (
                   <>
                     <div className="barcode-target" aria-hidden="true"><div className="laser-line scanning" /></div>
-                    <span className="barcode-camera-caption" role="status">{cameraError || 'Наведите камеру на код'}</span>
+                    <span className="barcode-camera-caption" role="status">
+                      {cameraError || 'Наведите на код · коснитесь для фокуса'}
+                    </span>
                   </>
                 ) : (
                   <div className="barcode-camera-message" role="status">
@@ -2035,6 +2542,8 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                     ? 'Ищем товар по штрихкоду и проверяем состав'
                     : 'Подбираем точный состав, вес порции и расчёт КБЖУ'
               }
+              queuePosition={mode !== 'barcode' && activeJob?.status === 'queued' ? activeJob.queuePosition : undefined}
+              onRunInBackground={mode !== 'barcode' ? handleModalClose : undefined}
             />
           )}
 
@@ -2339,6 +2848,8 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                 <AnalyzingBanner
                   title="Уточняем состав и вес…"
                   subtitle="Пересчитываем КБЖУ — текущие блюда пока закреплены для просмотра"
+                  queuePosition={activeJob?.status === 'queued' ? activeJob.queuePosition : undefined}
+                  onRunInBackground={handleModalClose}
                 />
               )}
 
@@ -2361,7 +2872,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                 disabled={saving || loading}
                 onClick={() => {
                   if (recorded && otherDraftMode) switchMode(otherDraftMode)
-                  else if (recorded) onClose()
+                  else if (recorded) handleModalClose()
                   else if (isBarcode) void saveBarcodeToDiary()
                   else void handleSaveManualOrUpdated()
                 }}

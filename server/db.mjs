@@ -836,4 +836,71 @@ export async function deleteUserCustomFood(userId, foodId) {
   })
 }
 
+function mapAiFoodJobRow(row) {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    status: row.status,
+    mode: row.mode || 'camera',
+    queryText: row.query_text || '',
+    imageBase64: row.image_base64 || null,
+    mealHint: row.meal_hint || null,
+    result: row.result || null,
+    errorMessage: row.error_message || null,
+    createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
+    updatedAt: row.updated_at instanceof Date ? row.updated_at.toISOString() : String(row.updated_at),
+  }
+}
+
+export async function createAiFoodJob({ id, userId, status = 'queued', mode = 'camera', queryText = '', imageBase64 = null, mealHint = null }) {
+  return withTransaction(async (client) => {
+    await client.query('DELETE FROM ai_food_jobs WHERE user_id = $1', [userId])
+    const res = await client.query(
+      `INSERT INTO ai_food_jobs (id, user_id, status, mode, query_text, image_base64, meal_hint)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       RETURNING *`,
+      [id, userId, status, mode, queryText, imageBase64, mealHint],
+    )
+    return mapAiFoodJobRow(res.rows[0])
+  })
+}
+
+export async function updateAiFoodJob(id, { status, result = null, errorMessage = null }) {
+  const pool = await getPool()
+  const res = await pool.query(
+    `UPDATE ai_food_jobs SET status = $1, result = $2::jsonb, error_message = $3, updated_at = NOW()
+     WHERE id = $4
+     RETURNING *`,
+    [status, result ? JSON.stringify(result) : null, errorMessage, id],
+  )
+  return res.rowCount > 0 ? mapAiFoodJobRow(res.rows[0]) : null
+}
+
+export async function getLatestAiFoodJob(userId) {
+  const pool = await getPool()
+  const res = await pool.query(
+    'SELECT * FROM ai_food_jobs WHERE user_id = $1 ORDER BY created_at DESC LIMIT 1',
+    [userId],
+  )
+  return res.rowCount > 0 ? mapAiFoodJobRow(res.rows[0]) : null
+}
+
+export async function getAiFoodJobById(userId, id) {
+  const pool = await getPool()
+  const res = await pool.query(
+    'SELECT * FROM ai_food_jobs WHERE user_id = $1 AND id = $2',
+    [userId, id],
+  )
+  return res.rowCount > 0 ? mapAiFoodJobRow(res.rows[0]) : null
+}
+
+export async function deleteAiFoodJob(userId, id) {
+  const pool = await getPool()
+  if (id) {
+    await pool.query('DELETE FROM ai_food_jobs WHERE user_id = $1 AND id = $2', [userId, id])
+  } else {
+    await pool.query('DELETE FROM ai_food_jobs WHERE user_id = $1', [userId])
+  }
+}
+
 export { filterMealIdeas, resolveHealthProfile }

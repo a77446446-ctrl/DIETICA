@@ -287,6 +287,21 @@ export interface AnalyzeFoodResponse {
   allSegmentsMatched?: boolean
 }
 
+export interface AiFoodJob {
+  id: string
+  status: 'queued' | 'processing' | 'completed' | 'failed'
+  mode: 'camera' | 'voice'
+  queryText: string
+  imageBase64?: string | null
+  mealHint?: MealType
+  result?: AnalyzeFoodResponse
+  errorMessage?: string
+  queuePosition?: number
+  queueInfo?: { active: number; queued: number; limit: number }
+  createdAt: string
+  updatedAt: string
+}
+
 export interface RecommendationTip {
   title: string
   detail: string

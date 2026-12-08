@@ -1,6 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Loader2 } from 'lucide-react'
-import type { AppState, AuthSessionState, DiaryEntry, FoodItem, MealType, UserProfile } from '@/types'
+import type { AiFoodJob, AppState, AuthSessionState, DiaryEntry, FoodItem, MealType, UserProfile } from '@/types'
 import { BUILTIN_FOODS } from '@/data/foods'
 import { api, SESSION_TIMEOUT_MS } from '@/lib/api'
 import { getMaxLaunchData } from '@/lib/max'
@@ -89,6 +89,8 @@ export function App() {
   const [aiModalMeal, setAiModalMeal] = useState<MealType | undefined>(undefined)
   const [aiInitialQuery, setAiInitialQuery] = useState<string | undefined>(undefined)
   const [aiAutoVoice, setAiAutoVoice] = useState(false)
+  const [bgAiJob, setBgAiJob] = useState<AiFoodJob | null>(null)
+  const bgJobAutoOpenedRef = useRef<string | null>(null)
 
   const notify = useCallback((text: string) => {
     const id = Date.now() + Math.random()
@@ -151,6 +153,23 @@ export function App() {
       setState(data)
       setMaxGate(null)
       setError('')
+
+      try {
+        const { job } = await api.getLatestAiFoodJob(signal)
+        if (job) {
+          setBgAiJob(job)
+          if ((job.status === 'completed' || job.status === 'failed') && bgJobAutoOpenedRef.current !== job.id) {
+            bgJobAutoOpenedRef.current = job.id
+            setAiModalMode(job.mode)
+            setAiModalMeal(job.mealHint)
+            setAiInitialQuery(undefined)
+            setAiAutoVoice(false)
+            setAiModalOpen(true)
+          }
+        }
+      } catch {
+        // Не блокируем вход в дневник при ошибке проверки фоновой задачи
+      }
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Не удалось подключиться к серверу приложения'
       if (launchConfig?.enabled) {
@@ -200,6 +219,52 @@ export function App() {
   useEffect(() => {
     if (!isAdminTab) void loadState()
   }, [isAdminTab, loadState])
+
+  useEffect(() => {
+    if (!bgAiJob || (bgAiJob.status !== 'queued' && bgAiJob.status !== 'processing')) return
+    let cancelled = false
+    const timer = window.setInterval(() => {
+      void (async () => {
+        try {
+          const { job } = await api.getAiFoodJob(bgAiJob.id)
+          if (cancelled || !job) return
+          setBgAiJob((prev) => (prev ? { ...job, imageBase64: job.imageBase64 ?? prev.imageBase64 } : job))
+          if (job.status === 'completed' || job.status === 'failed') {
+            if (!aiModalOpen && bgJobAutoOpenedRef.current !== job.id) {
+              bgJobAutoOpenedRef.current = job.id
+              setAiModalMode(job.mode)
+              setAiModalMeal(job.mealHint)
+              setAiInitialQuery(undefined)
+              setAiAutoVoice(false)
+              setAiModalOpen(true)
+            }
+          }
+        } catch (err) {
+          const status = (err as { status?: number })?.status
+          if (!cancelled && status === 404) setBgAiJob(null)
+        }
+      })()
+    }, 1400)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [bgAiJob?.id, bgAiJob?.status, aiModalOpen])
+
+  const dismissBgAiJob = useCallback(
+    async (jobId?: string) => {
+      const targetId = jobId || bgAiJob?.id
+      setBgAiJob(null)
+      if (targetId) {
+        try {
+          await api.deleteAiFoodJob(targetId)
+        } catch {
+          // ignore cleanup errors
+        }
+      }
+    },
+    [bgAiJob?.id],
+  )
 
   const allFoods = useMemo<FoodItem[]>(() => {
     if (!state) return BUILTIN_FOODS
@@ -907,6 +972,26 @@ export function App() {
 
       {/* Всплывающие уведомления */}
       <div className="toast-stack no-print" role="status">
+        {!aiModalOpen && bgAiJob && (bgAiJob.status === 'queued' || bgAiJob.status === 'processing') && (
+          <button
+            type="button"
+            onClick={() => {
+              setAiModalMode(bgAiJob.mode)
+              setAiModalMeal(bgAiJob.mealHint)
+              setAiInitialQuery(undefined)
+              setAiAutoVoice(false)
+              setAiModalOpen(true)
+            }}
+            className="toast assistant-bg-toast"
+          >
+            <Loader2 className="w-4 h-4 animate-spin shrink-0 text-[var(--accent-1)]" />
+            <span>
+              {bgAiJob.status === 'queued' && (bgAiJob.queuePosition || 0) > 0
+                ? `Блюдо в очереди (${bgAiJob.queuePosition}) · нажмите, чтобы открыть`
+                : 'Блюдо разбирается в фоне · нажмите, чтобы открыть'}
+            </span>
+          </button>
+        )}
         {toasts.map((t) => (
           <div key={t.id} className="toast">
             <span className="dot" style={{ background: 'var(--accent-1)' }} />
@@ -927,6 +1012,9 @@ export function App() {
         selectedDate={selectedDate}
         aiStatus={state.aiStatus}
         allFoods={allFoods}
+        activeJob={bgAiJob}
+        onJobUpdated={setBgAiJob}
+        onDismissJob={dismissBgAiJob}
         onClose={() => {
           setAiModalOpen(false)
           setAiInitialQuery(undefined)

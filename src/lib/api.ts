@@ -1,5 +1,6 @@
 import type {
   AdminSettingsResponse,
+  AiFoodJob,
   AnalyzeFoodResponse,
   AppState,
   AuthSessionState,
@@ -24,6 +25,12 @@ try {
   // Хранилище браузера может быть недоступно.
 }
 
+function isTransientNetworkError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false
+  if (error.name === 'AbortError' || error.name === 'TimeoutError') return false
+  return /failed to fetch|load failed|networkerror|network request failed|fetch/i.test(error.message)
+}
+
 async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
   const headers: Record<string, string> = {
     ...(options.body ? { 'Content-Type': 'application/json' } : {}),
@@ -31,16 +38,35 @@ async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
     ...((options.headers as Record<string, string>) || {}),
   }
 
+  const method = (options.method || 'GET').toUpperCase()
+  const canRetryNetwork =
+    method === 'GET' || url === '/api/ai/analyze-food-jobs' || url === '/api/ai/transcribe'
+
   let res: Response
   let text: string
-  try {
-    res = await fetch(url, { ...options, headers, credentials: 'include' })
-    text = await res.text()
-  } catch (error) {
-    if (options.signal?.aborted && options.signal.reason?.name === 'TimeoutError') {
-      throw new Error('Сервер не ответил за 8 секунд. Повторите попытку.')
+  let attempt = 0
+  while (true) {
+    try {
+      res = await fetch(url, { ...options, headers, credentials: 'include' })
+      text = await res.text()
+      break
+    } catch (error) {
+      if (options.signal?.aborted) {
+        if (options.signal.reason?.name === 'TimeoutError') {
+          throw new Error('Сервер не ответил за 8 секунд. Повторите попытку.')
+        }
+        throw error
+      }
+      if (canRetryNetwork && attempt === 0 && isTransientNetworkError(error)) {
+        attempt += 1
+        await new Promise((resolve) => window.setTimeout(resolve, 700))
+        continue
+      }
+      if (isTransientNetworkError(error)) {
+        throw new Error('Нет связи с сервером. Проверьте интернет и повторите попытку.')
+      }
+      throw error
     }
-    throw error
   }
   let data: any = {}
   try {
@@ -233,6 +259,46 @@ export const api = {
     localMinutes?: number
   }) =>
     request<AnalyzeFoodResponse>('/api/ai/analyze-food', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  startAiFoodJob: (payload: {
+    imageBase64?: string
+    text?: string
+    mode?: 'camera' | 'voice'
+    history?: Array<{ role: 'user' | 'assistant'; text?: string; imageBase64?: string }>
+    currentItems?: Array<{
+      foodId?: string
+      name: string
+      grams: number
+      kcalPer100?: number
+      proteinPer100?: number
+      fatPer100?: number
+      carbsPer100?: number
+    }>
+    mealHint?: MealType
+    localHour?: number
+    localMinutes?: number
+  }) =>
+    request<{ job: AiFoodJob }>('/api/ai/analyze-food-jobs', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getLatestAiFoodJob: (signal?: AbortSignal) =>
+    request<{ job: AiFoodJob | null }>('/api/ai/analyze-food-jobs/latest', { signal, cache: 'no-store' }),
+
+  getAiFoodJob: (jobId: string, signal?: AbortSignal) =>
+    request<{ job: AiFoodJob }>(`/api/ai/analyze-food-jobs/${encodeURIComponent(jobId)}`, { signal, cache: 'no-store' }),
+
+  deleteAiFoodJob: (jobId: string) =>
+    request<{ ok: boolean }>(`/api/ai/analyze-food-jobs/${encodeURIComponent(jobId)}`, {
+      method: 'DELETE',
+    }),
+
+  transcribeAudio: (payload: { audioBase64: string; format: string }) =>
+    request<{ text: string }>('/api/ai/transcribe', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
