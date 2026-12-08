@@ -1,4 +1,5 @@
 import type {
+  ActivityDayLog,
   AdminSettingsResponse,
   AiFoodJob,
   AnalyzeFoodResponse,
@@ -147,10 +148,15 @@ export const api = {
       body: JSON.stringify({ date, ml }),
     }),
 
-  setSteps: (date: string, steps: number, burnedKcal?: number) =>
-    request<{ stepsByDate: Record<string, { steps: number; burnedKcal: number }> }>('/api/steps', {
+  setSteps: (
+    date: string,
+    steps: number,
+    burnedKcal?: number,
+    extra?: { runKm?: number; workoutMin?: number },
+  ) =>
+    request<{ stepsByDate: Record<string, ActivityDayLog> }>('/api/steps', {
       method: 'PUT',
-      body: JSON.stringify({ date, steps, burnedKcal }),
+      body: JSON.stringify({ date, steps, burnedKcal, ...extra }),
     }),
 
   addWeight: (date: string, weightKg: number) =>

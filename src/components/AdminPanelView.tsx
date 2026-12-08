@@ -463,7 +463,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
       <div className="bio-card glass flex flex-wrap items-center justify-between gap-3">
         <div className="section-leading gap-3">
           <div className="w-10 h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--glass-border)] grid place-items-center">
-            <KaloriumIcon name="position-api" className="w-6 h-6" />
+            <KaloriumIcon name={adminSections.find((item) => item.id === section)?.icon || 'position-api'} className="w-6 h-6" />
           </div>
           <div>
             <h2 className="font-extrabold text-[var(--text-primary)] text-base">

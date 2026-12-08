@@ -162,6 +162,53 @@ export const ProgressAndTipsView: React.FC<ProgressAndTipsViewProps> = ({
           <div id="day-balance-title" className="text-[15px] font-bold mt-3 text-[var(--text-primary)]">Индекс баланса дня</div>
           <div className="text-xs text-[var(--text-muted)] mt-1">{activeTips.headline}</div>
           {review.timeLabel && <div className="text-xs text-[var(--text-secondary)] mt-1.5">{review.timeLabel}</div>}
+
+          <div className="balance-norms-grid">
+            {[
+              {
+                label: 'Калории',
+                val: `${todaySummary.kcal}`,
+                goal: `${effectiveGoal}`,
+                pct: Math.min(100, Math.round((todaySummary.kcal / Math.max(1, effectiveGoal)) * 100)),
+                color: review.remaining < 0 ? 'var(--c-danger)' : 'var(--accent-1)',
+              },
+              {
+                label: 'Белки',
+                val: `${Math.round(todaySummary.protein)}г`,
+                goal: `${targets.protein}г`,
+                pct: Math.min(100, Math.round((todaySummary.protein / Math.max(1, targets.protein)) * 100)),
+                color: 'var(--c-protein)',
+              },
+              {
+                label: 'Жиры',
+                val: `${Math.round(todaySummary.fat)}г`,
+                goal: `${targets.fat}г`,
+                pct: Math.min(100, Math.round((todaySummary.fat / Math.max(1, targets.fat)) * 100)),
+                color: 'var(--c-fat)',
+              },
+              {
+                label: 'Углеводы',
+                val: `${Math.round(todaySummary.carbs)}г`,
+                goal: `${targets.carbs}г`,
+                pct: Math.min(100, Math.round((todaySummary.carbs / Math.max(1, targets.carbs)) * 100)),
+                color: 'var(--c-carb)',
+              },
+            ].map((item) => (
+              <div key={item.label} className="balance-norm-item">
+                <div className="balance-norm-head">
+                  <span className="balance-norm-label">{item.label}</span>
+                  <span className="mono balance-norm-pct" style={{ color: item.color }}>{item.pct}%</span>
+                </div>
+                <div className="mono balance-norm-val">
+                  <strong style={{ color: item.color }}>{item.val}</strong>
+                  <span>/ {item.goal}</span>
+                </div>
+                <div className="balance-norm-track">
+                  <div className="balance-norm-fill" style={{ width: `${item.pct}%`, background: item.color }} />
+                </div>
+              </div>
+            ))}
+          </div>
         </section>
 
         <div className="bio-card glass flex flex-col justify-between gap-4">

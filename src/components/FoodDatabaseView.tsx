@@ -94,10 +94,12 @@ export const FoodDatabaseView: React.FC<FoodDatabaseViewProps> = ({
   const [search, setSearch] = useState('')
   const [category, setCategory] = useState('Все')
   const [storeFilter, setStoreFilter] = useState('Все')
+  const [openFilterDrawer, setOpenFilterDrawer] = useState<'stores' | 'categories' | null>(null)
   const [tab, setTab] = useState<DbTab>('all')
   const [sortBy, setSortBy] = useState<SortMode>('default')
   const [viewMode, setViewMode] = useState<ViewMode>(() => {
     try {
+      if (typeof window !== 'undefined' && window.innerWidth <= 860) return 'list'
       const saved = localStorage.getItem('kalorium_db_view')
       return saved === 'grid' ? 'grid' : 'list'
     } catch {
@@ -877,87 +879,130 @@ export const FoodDatabaseView: React.FC<FoodDatabaseViewProps> = ({
           )}
         </div>
 
-        {/* Вкладки, сортировка и переключение вида */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap gap-2">
-            {[
-              { id: 'all', label: `Все (${totalDatabaseCount.toLocaleString('ru-RU')})` },
-              { id: 'stores', label: 'С магазинами' },
-              { id: 'community', label: `Пополненные (${totalCommunityCount})` },
-              { id: 'favorites', label: `Избранное (${favoriteFoodIds.length})` },
-              { id: 'recent', label: `Недавние (${recentFoodIds.length})` },
-              { id: 'custom', label: 'Мои рецепты' },
-            ].map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  setTab(item.id as DbTab)
-                  setVisibleLimit(DEFAULT_PAGE_SIZE)
-                }}
-                className={`chip ${tab === item.id ? 'active' : ''}`}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
+        {/* Вкладки — ровной горизонтальной строкой */}
+        <div className="db-tabs-scroll" role="tablist" aria-label="Разделы базы">
+          {[
+            { id: 'all', label: `Все (${totalDatabaseCount.toLocaleString('ru-RU')})` },
+            { id: 'stores', label: 'С магазинами' },
+            { id: 'community', label: `Пополненные (${totalCommunityCount})` },
+            { id: 'favorites', label: `Избранное (${favoriteFoodIds.length})` },
+            { id: 'recent', label: `Недавние (${recentFoodIds.length})` },
+            { id: 'custom', label: 'Мои рецепты' },
+          ].map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              role="tab"
+              aria-selected={tab === item.id}
+              onClick={() => {
+                setTab(item.id as DbTab)
+                setVisibleLimit(DEFAULT_PAGE_SIZE)
+              }}
+              className={`chip shrink-0 ${tab === item.id ? 'active' : ''}`}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
 
-          <div className="flex items-center gap-2 flex-wrap">
-            <div className="glass flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs">
-              <span className="text-[var(--text-muted)]">Сортировка:</span>
-              <select
-                value={sortBy}
-                onChange={(e) => setSortBy(e.target.value as SortMode)}
-                className="bg-transparent border-none font-semibold text-[var(--text-primary)] outline-none cursor-pointer"
-              >
-                <option value="default" className="bg-[var(--bg-elevated)]">По категориям</option>
-                <option value="name" className="bg-[var(--bg-elevated)]">По алфавиту (А–Я)</option>
-                <option value="kcal_asc" className="bg-[var(--bg-elevated)]">Меньше калорий</option>
-                <option value="kcal_desc" className="bg-[var(--bg-elevated)]">Больше калорий</option>
-                <option value="protein_desc" className="bg-[var(--bg-elevated)]">Больше белка</option>
-              </select>
-            </div>
+        {/* Компактная строка фильтров: Магазины, Категории, Сортировка, Вид (только ПК) */}
+        <div className="db-filter-bar">
+          {(topStores.length > 0 || storeFilter !== 'Все') && (
+            <button
+              type="button"
+              onClick={() => setOpenFilterDrawer((cur) => (cur === 'stores' ? null : 'stores'))}
+              className={`db-filter-trigger ${storeFilter !== 'Все' || openFilterDrawer === 'stores' ? 'active' : ''}`}
+              aria-expanded={openFilterDrawer === 'stores'}
+            >
+              <span className="truncate">
+                {storeFilter === 'Все' ? 'Магазины' : storeFilter}
+              </span>
+              <KaloriumIcon
+                name="raskryt"
+                className={`w-3.5 h-3.5 shrink-0 transition-transform ${openFilterDrawer === 'stores' ? 'rotate-180' : ''}`}
+              />
+            </button>
+          )}
 
-            <div className="view-switch" role="group" aria-label="Вид списка">
-              <button
-                type="button"
-                onClick={() => handleSwitchView('list')}
-                className={`view-switch-btn ${viewMode === 'list' ? 'active' : ''}`}
-                title="Удобный список"
-              >
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1">
-                  <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01" />
-                </svg>
-                Список
-              </button>
-              <button
-                type="button"
-                onClick={() => handleSwitchView('grid')}
-                className={`view-switch-btn ${viewMode === 'grid' ? 'active' : ''}`}
-                title="Карточки"
-              >
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1">
-                  <rect width="7" height="7" x="3" y="3" rx="1.5" />
-                  <rect width="7" height="7" x="14" y="3" rx="1.5" />
-                  <rect width="7" height="7" x="3" y="14" rx="1.5" />
-                  <rect width="7" height="7" x="14" y="14" rx="1.5" />
-                </svg>
-                Плитка
-              </button>
-            </div>
+          <button
+            type="button"
+            onClick={() => setOpenFilterDrawer((cur) => (cur === 'categories' ? null : 'categories'))}
+            className={`db-filter-trigger ${category !== 'Все' || openFilterDrawer === 'categories' ? 'active' : ''}`}
+            aria-expanded={openFilterDrawer === 'categories'}
+          >
+            <span className="truncate">
+              {category === 'Все' ? 'Категории' : category}
+            </span>
+            <KaloriumIcon
+              name="raskryt"
+              className={`w-3.5 h-3.5 shrink-0 transition-transform ${openFilterDrawer === 'categories' ? 'rotate-180' : ''}`}
+            />
+          </button>
+
+          <select
+            value={sortBy}
+            aria-label="Сортировка продуктов"
+            onChange={(e) => setSortBy(e.target.value as SortMode)}
+            className="db-sort-select"
+          >
+            <option value="default" className="bg-[var(--bg-elevated)]">По категориям</option>
+            <option value="name" className="bg-[var(--bg-elevated)]">По алфавиту (А–Я)</option>
+            <option value="kcal_asc" className="bg-[var(--bg-elevated)]">Меньше калорий</option>
+            <option value="kcal_desc" className="bg-[var(--bg-elevated)]">Больше калорий</option>
+            <option value="protein_desc" className="bg-[var(--bg-elevated)]">Больше белка</option>
+          </select>
+
+          <div className="view-switch db-desktop-view-switch" role="group" aria-label="Вид списка">
+            <button
+              type="button"
+              onClick={() => handleSwitchView('list')}
+              className={`view-switch-btn ${viewMode === 'list' ? 'active' : ''}`}
+              title="Удобный список"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1">
+                <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01" />
+              </svg>
+              Список
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSwitchView('grid')}
+              className={`view-switch-btn ${viewMode === 'grid' ? 'active' : ''}`}
+              title="Карточки"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1">
+                <rect width="7" height="7" x="3" y="3" rx="1.5" />
+                <rect width="7" height="7" x="14" y="3" rx="1.5" />
+                <rect width="7" height="7" x="3" y="14" rx="1.5" />
+                <rect width="7" height="7" x="14" y="14" rx="1.5" />
+              </svg>
+              Плитка
+            </button>
           </div>
         </div>
 
-        {/* Фильтр по магазинам */}
-        {(topStores.length > 0 || storeFilter !== 'Все') && (
-          <div className="space-y-1.5">
-            <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
-              Магазины и сети
+        {/* Раскрывающаяся панель магазинов */}
+        {openFilterDrawer === 'stores' && (topStores.length > 0 || storeFilter !== 'Все') && (
+          <div className="db-filter-drawer">
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                Магазины и сети
+              </span>
+              <button
+                type="button"
+                onClick={() => setOpenFilterDrawer(null)}
+                className="text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              >
+                Свернуть
+              </button>
             </div>
             <div className="chips-wrap">
               <button
                 type="button"
-                onClick={() => setStoreFilter('Все')}
+                onClick={() => {
+                  setStoreFilter('Все')
+                  setOpenFilterDrawer(null)
+                }}
                 className={`chip ${storeFilter === 'Все' ? 'active' : ''}`}
                 style={{ fontSize: 11.5, padding: '5px 10px' }}
               >
@@ -967,7 +1012,10 @@ export const FoodDatabaseView: React.FC<FoodDatabaseViewProps> = ({
                 <button
                   key={st.name}
                   type="button"
-                  onClick={() => setStoreFilter((cur) => (cur === st.name ? 'Все' : st.name))}
+                  onClick={() => {
+                    setStoreFilter((cur) => (cur === st.name ? 'Все' : st.name))
+                    setOpenFilterDrawer(null)
+                  }}
                   className={`chip ${storeFilter === st.name ? 'active' : ''}`}
                   style={{ fontSize: 11.5, padding: '5px 10px' }}
                 >
@@ -979,30 +1027,47 @@ export const FoodDatabaseView: React.FC<FoodDatabaseViewProps> = ({
           </div>
         )}
 
-        {/* Категории: все сразу на виду с количеством */}
-        <div className="chips-wrap">
-          {FOOD_CATEGORIES.map((cat) => {
-            const count = cat === 'Все' ? allCategoriesTotal : categoryCounts.get(cat) || 0
-            if (cat !== 'Все' && cat !== category && count === 0 && (search.trim() || tab !== 'all' || storeFilter !== 'Все')) {
-              return null
-            }
-            return (
+        {/* Раскрывающаяся панель категорий */}
+        {openFilterDrawer === 'categories' && (
+          <div className="db-filter-drawer">
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                Категории продуктов
+              </span>
               <button
-                key={cat}
                 type="button"
-                onClick={() => {
-                  setCategory(cat)
-                  setVisibleLimit(DEFAULT_PAGE_SIZE)
-                }}
-                className={`chip ${category === cat ? 'active' : ''}`}
-                style={{ fontSize: 11.5, padding: '6px 11px' }}
+                onClick={() => setOpenFilterDrawer(null)}
+                className="text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               >
-                <span>{cat}</span>
-                <span className="chip-count">{count}</span>
+                Свернуть
               </button>
-            )
-          })}
-        </div>
+            </div>
+            <div className="chips-wrap">
+              {FOOD_CATEGORIES.map((cat) => {
+                const count = cat === 'Все' ? allCategoriesTotal : categoryCounts.get(cat) || 0
+                if (cat !== 'Все' && cat !== category && count === 0 && (search.trim() || tab !== 'all' || storeFilter !== 'Все')) {
+                  return null
+                }
+                return (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => {
+                      setCategory(cat)
+                      setVisibleLimit(DEFAULT_PAGE_SIZE)
+                      setOpenFilterDrawer(null)
+                    }}
+                    className={`chip ${category === cat ? 'active' : ''}`}
+                    style={{ fontSize: 11.5, padding: '5px 10px' }}
+                  >
+                    <span>{cat}</span>
+                    <span className="chip-count">{count}</span>
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+        )}
 
         {/* Статус текущей выборки */}
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[var(--glass-border)] text-xs text-[var(--text-muted)]">

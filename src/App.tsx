@@ -91,6 +91,12 @@ export function App() {
   const [aiAutoVoice, setAiAutoVoice] = useState(false)
   const [bgAiJob, setBgAiJob] = useState<AiFoodJob | null>(null)
   const bgJobAutoOpenedRef = useRef<string | null>(null)
+  const waterEpochRef = useRef(0)
+  const stepsEpochRef = useRef(0)
+  const [settingsDirty, setSettingsDirty] = useState(false)
+  const [pendingTab, setPendingTab] = useState<ActiveTab | null>(null)
+  const [savingBeforeLeave, setSavingBeforeLeave] = useState(false)
+  const settingsSaveRef = useRef<(() => Promise<boolean>) | null>(null)
 
   const notify = useCallback((text: string) => {
     const id = Date.now() + Math.random()
@@ -109,7 +115,7 @@ export function App() {
     }
     const metaTheme = document.querySelector('meta[name="theme-color"]')
     if (metaTheme) {
-      metaTheme.setAttribute('content', theme === 'light' ? '#EEF1F6' : '#06070A')
+      metaTheme.setAttribute('content', theme === 'light' ? '#EEF1F6' : '#15181E')
     }
   }, [theme])
 
@@ -408,13 +414,59 @@ export function App() {
   }
 
   const handleSetWater = async (ml: number) => {
-    const { waterByDate } = await api.setWater(selectedDate, ml)
-    setState((prev) => (prev ? { ...prev, waterByDate } : prev))
+    const nextMl = Math.max(0, Math.round(ml))
+    const date = selectedDate
+    const epoch = ++waterEpochRef.current
+    setState((prev) => (prev ? { ...prev, waterByDate: { ...prev.waterByDate, [date]: nextMl } } : prev))
+    try {
+      const { waterByDate } = await api.setWater(date, nextMl)
+      if (epoch === waterEpochRef.current) {
+        setState((prev) => (prev ? { ...prev, waterByDate } : prev))
+      }
+    } catch {
+      // ignore transient network error while keeping optimistic value
+    }
   }
 
-  const handleSetSteps = async (steps: number) => {
-    const { stepsByDate } = await api.setSteps(selectedDate, steps)
-    setState((prev) => (prev ? { ...prev, stepsByDate } : prev))
+  const handleSetSteps = async (steps: number, extra?: { runKm?: number; workoutMin?: number }) => {
+    const nextSteps = Math.max(0, Math.round(steps))
+    const date = selectedDate
+    const epoch = ++stepsEpochRef.current
+    const prevDay = state?.stepsByDate[date] || { steps: 0, burnedKcal: 0 }
+    const nextRunKm = extra?.runKm !== undefined
+      ? Math.max(0, Math.min(200, Math.round(extra.runKm * 10) / 10))
+      : Number(prevDay.runKm || 0)
+    const nextWorkoutMin = extra?.workoutMin !== undefined
+      ? Math.max(0, Math.min(600, Math.round(extra.workoutMin)))
+      : Number(prevDay.workoutMin || 0)
+    const weightKg = (state?.profile?.weightKg || 75) > 20 ? (state?.profile?.weightKg || 75) : 75
+    const burnedKcal = Math.max(
+      0,
+      Math.round(nextSteps * (weightKg * 0.00055) + nextRunKm * weightKg + nextWorkoutMin * ((7 * weightKg) / 60)),
+    )
+    const optimisticDay = {
+      steps: nextSteps,
+      burnedKcal,
+      ...(nextRunKm > 0 ? { runKm: nextRunKm } : {}),
+      ...(nextWorkoutMin > 0 ? { workoutMin: nextWorkoutMin } : {}),
+    }
+    setState((prev) => (prev ? { ...prev, stepsByDate: { ...prev.stepsByDate, [date]: optimisticDay } } : prev))
+    try {
+      const { stepsByDate } = await api.setSteps(date, nextSteps, burnedKcal, {
+        runKm: nextRunKm,
+        workoutMin: nextWorkoutMin,
+      })
+      if (epoch === stepsEpochRef.current) {
+        const mergedDay = {
+          ...(stepsByDate[date] || optimisticDay),
+          ...(nextRunKm > 0 ? { runKm: stepsByDate[date]?.runKm ?? nextRunKm } : {}),
+          ...(nextWorkoutMin > 0 ? { workoutMin: stepsByDate[date]?.workoutMin ?? nextWorkoutMin } : {}),
+        }
+        setState((prev) => (prev ? { ...prev, stepsByDate: { ...stepsByDate, [date]: mergedDay } } : prev))
+      }
+    } catch {
+      // ignore transient network error while keeping optimistic value
+    }
   }
 
   const handleAddWeight = async (weightKg: number) => {
@@ -458,8 +510,28 @@ export function App() {
   }
 
   const switchTab = (next: ActiveTab) => {
+    if (tab === 'settings' && next !== 'settings' && settingsDirty) {
+      setPendingTab(next)
+      return
+    }
     if (next !== 'progress') setReviewRequest(null)
     setTab(next)
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }
+
+  const confirmLeaveSettings = async (shouldSave: boolean) => {
+    const target = pendingTab
+    if (!target) return
+    if (shouldSave && settingsSaveRef.current) {
+      setSavingBeforeLeave(true)
+      const ok = await settingsSaveRef.current()
+      setSavingBeforeLeave(false)
+      if (!ok) return
+    }
+    setSettingsDirty(false)
+    setPendingTab(null)
+    if (target !== 'progress') setReviewRequest(null)
+    setTab(target)
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
@@ -720,7 +792,7 @@ export function App() {
 
         {/* Основная рабочая область */}
         <main className="workspace">
-          <header className="topbar no-print">
+          <header className={`topbar no-print ${tab !== 'diary' ? 'topbar-compact' : ''}`}>
             <div className="topbar-meta">
               <button type="button" className="mobile-brand" onClick={() => switchTab('diary')}>
                 <KaloriumLogo className="w-8 h-8" />
@@ -753,6 +825,7 @@ export function App() {
               </button>
             </div>
 
+            {tab === 'diary' && (
             <div className="omni-shell glass">
               <div className="omni-actions" role="group" aria-label="Способ добавления еды">
                 <button
@@ -816,7 +889,9 @@ export function App() {
                 </button>
               </form>
             </div>
+            )}
 
+            {(tab === 'diary' || tab === 'progress') && (
             <div className="date-pill glass">
               <button
                 type="button"
@@ -845,6 +920,7 @@ export function App() {
                 <KaloriumIcon name="vpravo" className="w-3.5 h-3.5" />
               </button>
             </div>
+            )}
           </header>
 
           {/* Содержимое активного раздела */}
@@ -926,6 +1002,8 @@ export function App() {
                 onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
                 onUpdateProfile={handleUpdateProfile}
                 onNotify={notify}
+                onDirtyChange={setSettingsDirty}
+                saveRef={settingsSaveRef}
               />
             )}
 
@@ -999,6 +1077,54 @@ export function App() {
           </div>
         ))}
       </div>
+
+      {/* Модалка подтверждения выхода из настроек */}
+      {pendingTab && (
+        <div className="modal-backdrop" onClick={() => !savingBeforeLeave && setPendingTab(null)}>
+          <div
+            className="modal-sheet max-w-sm p-5 space-y-4"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="unsaved-settings-title"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="space-y-1.5">
+              <h3 id="unsaved-settings-title" className="text-base font-bold text-[var(--text-primary)]">
+                Сохранить изменения?
+              </h3>
+              <p className="text-sm text-[var(--text-secondary)] leading-relaxed">
+                Вы внесли изменения в настройки. Сохранить их перед переходом в другой раздел или выйти без сохранения?
+              </p>
+            </div>
+            <div className="flex flex-col gap-2">
+              <button
+                type="button"
+                disabled={savingBeforeLeave}
+                onClick={() => void confirmLeaveSettings(true)}
+                className="pill-btn accent w-full justify-center py-2.5"
+              >
+                {savingBeforeLeave ? 'Сохраняем…' : 'Сохранить и перейти'}
+              </button>
+              <button
+                type="button"
+                disabled={savingBeforeLeave}
+                onClick={() => void confirmLeaveSettings(false)}
+                className="pill-btn w-full justify-center py-2.5"
+              >
+                Выйти без сохранения
+              </button>
+              <button
+                type="button"
+                disabled={savingBeforeLeave}
+                onClick={() => setPendingTab(null)}
+                className="text-xs font-semibold text-[var(--text-muted)] hover:text-[var(--text-primary)] py-1.5 transition"
+              >
+                Остаться в настройках
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Модалка Умного добавления */}
       <AiAssistantModal

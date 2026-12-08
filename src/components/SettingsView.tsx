@@ -13,6 +13,8 @@ interface SettingsViewProps {
   onToggleTheme: () => void
   onUpdateProfile: (patch: Partial<UserProfile>) => Promise<UserProfile>
   onNotify?: (msg: string) => void
+  onDirtyChange?: (dirty: boolean) => void
+  saveRef?: React.MutableRefObject<(() => Promise<boolean>) | null>
 }
 
 function hhmmToMins(hhmm: string): number {
@@ -169,6 +171,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onToggleTheme,
   onUpdateProfile,
   onNotify,
+  onDirtyChange,
+  saveRef,
 }) => {
   const [form, setForm] = useState<UserProfile>({
     ...profile,
@@ -327,24 +331,59 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     return { mealDefs, mealBars, snackBars, ticks }
   }, [sched])
 
-  const handleSave = async (e: React.FormEvent) => {
-    e.preventDefault()
+  const changedPatch = useMemo(
+    () =>
+      Object.fromEntries(
+        Object.entries(form).filter(
+          ([key, value]) =>
+            key !== 'labHistory' && JSON.stringify(value) !== JSON.stringify(profile[key as keyof UserProfile]),
+        ),
+      ),
+    [form, profile],
+  )
+  const hasUnsavedChanges = Object.keys(changedPatch).length > 0
+
+  useEffect(() => {
+    onDirtyChange?.(hasUnsavedChanges)
+  }, [hasUnsavedChanges, onDirtyChange])
+
+  useEffect(() => {
+    return () => {
+      onDirtyChange?.(false)
+    }
+  }, [onDirtyChange])
+
+  const saveSettings = async (): Promise<boolean> => {
+    if (!hasUnsavedChanges) return true
     setSaving(true)
     setSaveError('')
     try {
-      const patch = Object.fromEntries(
-        Object.entries(form).filter(([key, value]) => key !== 'labHistory' && JSON.stringify(value) !== JSON.stringify(profile[key as keyof UserProfile])),
-      )
-      const updated = await onUpdateProfile(patch)
+      const updated = await onUpdateProfile(changedPatch)
       setForm({ ...updated, mealSchedule: updated.mealSchedule || DEFAULT_MEAL_SCHEDULE })
       setSavedNotice(true)
+      onDirtyChange?.(false)
       onNotify?.('Настройки профиля, расписания и анализов сохранены')
       window.setTimeout(() => setSavedNotice(false), 2600)
+      return true
     } catch (error) {
       setSaveError(error instanceof Error ? error.message : 'Не удалось сохранить настройки')
+      return false
     } finally {
       setSaving(false)
     }
+  }
+
+  useEffect(() => {
+    if (!saveRef) return
+    saveRef.current = saveSettings
+    return () => {
+      saveRef.current = null
+    }
+  })
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault()
+    await saveSettings()
   }
 
   const handleToggleLabsEnabled = async (nextEnabled: boolean) => {
@@ -682,9 +721,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 {previewTargets.activeHealthFlags.join(' · ')}
               </div>
             )}
-            {isScheduleDirty && (
+            {hasUnsavedChanges && (
               <span className="text-[11px] font-semibold block" style={{ color: 'var(--accent-ink)' }}>
-                Расписание изменено — нажмите «Сохранить настройки»
+                Есть несохранённые изменения — нажмите «Сохранить настройки»
               </span>
             )}
           </div>
@@ -698,9 +737,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 Сбросить
               </button>
             )}
-            <button type="submit" disabled={saving} className="pill-btn accent flex-none px-5 py-2.5">
+            <button
+              type="submit"
+              disabled={saving || !hasUnsavedChanges}
+              className="pill-btn accent flex-none px-5 py-2.5 disabled:opacity-45 disabled:cursor-not-allowed"
+            >
               <KaloriumIcon name="sohranit" className="w-4 h-4" variant="on-accent" />
-              Сохранить настройки
+              {saving ? 'Сохраняем…' : 'Сохранить настройки'}
             </button>
           </div>
         </div>

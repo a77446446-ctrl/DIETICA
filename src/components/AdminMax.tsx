@@ -96,37 +96,98 @@ export function AdminMaxStatistics() {
     return () => request.abort()
   }, [days, refresh])
 
+  const avgOpensPerUser = stats && stats.uniqueUsers > 0
+    ? (stats.opens / stats.uniqueUsers).toFixed(1)
+    : '0'
+
   return (
-    <section className="bio-card glass space-y-4" aria-labelledby="max-stats-title">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h3 id="max-stats-title" className="section-title">Открытия через MAX</h3>
-        <div className="flex flex-wrap gap-2">
-          <select className="bio-select w-auto" value={days} aria-label="Период статистики" onChange={(event) => setDays(Number(event.target.value))}>
-            <option value={7}>7 дней</option><option value={30}>30 дней</option><option value={90}>90 дней</option>
+    <section className="bio-card glass admin-stats-card" aria-labelledby="max-stats-title">
+      <div className="admin-stats-header">
+        <div className="min-w-0">
+          <h3 id="max-stats-title" className="section-title">Открытия через MAX</h3>
+          <p className="text-xs text-[var(--text-muted)] mt-0.5">
+            Подтверждённые запуски мини-приложения за {days} дн.
+          </p>
+        </div>
+        <div className="admin-stats-controls">
+          <select
+            className="bio-select admin-stats-select"
+            value={days}
+            aria-label="Период статистики"
+            onChange={(event) => setDays(Number(event.target.value))}
+          >
+            <option value={7}>7 дней</option>
+            <option value={30}>30 дней</option>
+            <option value={90}>90 дней</option>
           </select>
-          <button type="button" className="pill-btn px-4" onClick={() => setRefresh(refresh + 1)}>Обновить</button>
+          <button
+            type="button"
+            className="pill-btn admin-stats-refresh"
+            onClick={() => setRefresh(refresh + 1)}
+          >
+            Обновить
+          </button>
         </div>
       </div>
-      {error ? <p role="alert" className="text-sm text-[var(--c-danger)]">{error}</p>
-        : !stats ? <p role="status">Загружаем статистику…</p> : (
-          <>
-            <dl className="grid grid-cols-2 gap-3 text-sm">
-              <div><dt>Уникальные пользователи</dt><dd className="mono text-lg">{stats.uniqueUsers.toLocaleString('ru-RU')}</dd></div>
-              <div><dt>Открытия</dt><dd className="mono text-lg">{stats.opens.toLocaleString('ru-RU')}</dd></div>
-            </dl>
-            {stats.sources.length ? (
-              <table className="w-full text-left text-sm">
-                <thead><tr><th>Источник</th><th>Люди</th><th>Открытия</th></tr></thead>
-                <tbody>{stats.sources.map((row) => (
-                  <tr key={row.source} className="border-t border-[var(--glass-border)]">
-                    <td className="break-all pt-1.5">{row.source === 'direct' ? 'Без метки' : row.source}</td>
-                    <td>{row.uniqueUsers.toLocaleString('ru-RU')}</td><td>{row.opens.toLocaleString('ru-RU')}</td>
+
+      {error ? (
+        <p role="alert" className="text-sm text-[var(--c-danger)]">{error}</p>
+      ) : !stats ? (
+        <p role="status" className="text-sm text-[var(--text-secondary)]">Загружаем статистику…</p>
+      ) : (
+        <>
+          <dl className="admin-stats-kpis">
+            <div className="admin-kpi-tile">
+              <dt className="admin-kpi-label">Уникальные пользователи</dt>
+              <dd className="admin-kpi-value mono">{stats.uniqueUsers.toLocaleString('ru-RU')}</dd>
+            </div>
+            <div className="admin-kpi-tile">
+              <dt className="admin-kpi-label">Всего открытий</dt>
+              <dd className="admin-kpi-value mono">{stats.opens.toLocaleString('ru-RU')}</dd>
+            </div>
+            <div className="admin-kpi-tile">
+              <dt className="admin-kpi-label">В среднем на человека</dt>
+              <dd className="admin-kpi-value mono">{avgOpensPerUser}</dd>
+            </div>
+          </dl>
+
+          {stats.sources.length ? (
+            <div className="admin-stats-table-wrap">
+              <div className="admin-stats-table-title">
+                <span>Источники переходов</span>
+                <span className="mono text-[var(--text-muted)]">{stats.sources.length}</span>
+              </div>
+              <table className="admin-stats-table">
+                <thead>
+                  <tr>
+                    <th>Источник</th>
+                    <th className="num">Люди</th>
+                    <th className="num">Открытия</th>
+                    <th className="num">Доля</th>
                   </tr>
-                ))}</tbody>
+                </thead>
+                <tbody>
+                  {stats.sources.map((row) => {
+                    const share = stats.opens > 0 ? Math.round((row.opens / stats.opens) * 100) : 0
+                    return (
+                      <tr key={row.source}>
+                        <td className="source-cell">{row.source === 'direct' ? 'Без метки' : row.source}</td>
+                        <td className="num mono">{row.uniqueUsers.toLocaleString('ru-RU')}</td>
+                        <td className="num mono">{row.opens.toLocaleString('ru-RU')}</td>
+                        <td className="num mono share-cell">{share}%</td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
               </table>
-            ) : <p className="text-sm text-[var(--text-secondary)]">За этот период подтверждённых открытий пока нет.</p>}
-          </>
-        )}
+            </div>
+          ) : (
+            <div className="admin-stats-empty">
+              За выбранный период подтверждённых открытий пока нет.
+            </div>
+          )}
+        </>
+      )}
     </section>
   )
 }

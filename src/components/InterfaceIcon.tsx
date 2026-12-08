@@ -87,12 +87,22 @@ const barcode = (
   </>
 )
 
+const progressBars = (
+  <>
+    <rect x="3.2" y="15.2" width="3.2" height="5.3" rx="1.1" />
+    <rect x="8.1" y="11.8" width="3.2" height="8.7" rx="1.1" />
+    <rect x="13" y="8.2" width="3.2" height="12.3" rx="1.1" />
+    <rect x="17.9" y="4.2" width="3.2" height="16.3" rx="1.1" />
+  </>
+)
+
 const featured: Partial<Record<InterfaceIconName, ReactNode>> = {
   'foto-edy': camera,
   kamera: camera,
   golos: microphone,
   nadiktovat: microphone,
   shtrihkod: barcode,
+  'progress-i-sovety': progressBars,
 }
 
 export function InterfaceIcon({ name, className, alt }: { name: InterfaceIconName; className: string; alt: string }) {

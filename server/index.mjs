@@ -876,8 +876,18 @@ async function handleApi(req, res, urlObj) {
     const body = await readJsonBody(req)
     const date = String(body.date)
     const steps = Math.max(0, Math.round(Number(body.steps || 0)))
-    const burnedKcal = Math.max(0, Math.round(Number(body.burnedKcal ?? steps * 0.042)))
-    const stepsByDate = await setUserSteps(userId, date, steps, burnedKcal)
+    const runKm = body.runKm !== undefined ? Math.max(0, Math.min(200, Math.round(Number(body.runKm || 0) * 10) / 10)) : undefined
+    const workoutMin = body.workoutMin !== undefined ? Math.max(0, Math.min(600, Math.round(Number(body.workoutMin || 0)))) : undefined
+    const weightKg = Number(userState.profile?.weightKg) > 20 ? Number(userState.profile.weightKg) : 75
+    const prevDay = userState.stepsByDate?.[date] || {}
+    const effRunKm = runKm !== undefined ? runKm : Number(prevDay.runKm || 0)
+    const effWorkoutMin = workoutMin !== undefined ? workoutMin : Number(prevDay.workoutMin || 0)
+    const autoBurned = Math.round(steps * (weightKg * 0.00055) + effRunKm * weightKg + effWorkoutMin * ((7 * weightKg) / 60))
+    const burnedKcal = Math.max(0, Math.round(Number(body.burnedKcal ?? autoBurned)))
+    const stepsByDate = await setUserSteps(userId, date, steps, burnedKcal, {
+      ...(runKm !== undefined ? { runKm } : {}),
+      ...(workoutMin !== undefined ? { workoutMin } : {}),
+    })
     return sendJson(res, 200, { stepsByDate })
   }
 

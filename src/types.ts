@@ -189,13 +189,20 @@ export interface AuthSessionState {
   user: { id: string; username: string | null; displayName: string } | null
 }
 
+export interface ActivityDayLog {
+  steps: number
+  burnedKcal: number
+  runKm?: number
+  workoutMin?: number
+}
+
 export interface AppState {
   personalMode?: boolean
   user?: { id: string; username: string | null; displayName: string } | null
   profile: UserProfile
   diary: DiaryEntry[]
   waterByDate: Record<string, number>
-  stepsByDate: Record<string, { steps: number; burnedKcal: number }>
+  stepsByDate: Record<string, ActivityDayLog>
   weightHistory: { date: string; weightKg: number; time?: string }[]
   customFoods: FoodItem[]
   favoriteFoodIds: string[]

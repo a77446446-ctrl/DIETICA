@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import type { DailyTargets, DiaryEntry, MealType, UserProfile } from '@/types'
+import type { ActivityDayLog, DailyTargets, DiaryEntry, MealType, UserProfile } from '@/types'
 import {
   DEFAULT_MEAL_SCHEDULE,
   MEAL_LABELS,
@@ -20,8 +20,8 @@ interface DiaryViewProps {
   profile: UserProfile
   targets: DailyTargets
   waterMl: number
-  stepsData: { steps: number; burnedKcal: number }
-  stepsByDate?: Record<string, { steps: number; burnedKcal: number }>
+  stepsData: ActivityDayLog
+  stepsByDate?: Record<string, ActivityDayLog>
   weightHistory?: { date: string; weightKg: number; time?: string }[]
   onOpenAiModal: (mode: 'camera' | 'voice' | 'barcode', mealHint?: MealType) => void
   onOpenDatabaseForMeal: (meal: MealType) => void
@@ -32,7 +32,7 @@ interface DiaryViewProps {
   onDeleteEntry: (id: string) => Promise<void>
   onCopyMealFromYesterday: (meal: MealType) => Promise<void>
   onSetWater: (ml: number) => Promise<void>
-  onSetSteps: (steps: number) => Promise<void>
+  onSetSteps: (steps: number, extra?: { runKm?: number; workoutMin?: number }) => Promise<void>
   onAddWeight: (weightKg: number) => Promise<void>
   onGoToProgress: () => void
   onGoToSettings?: () => void
@@ -97,7 +97,11 @@ export const DiaryView: React.FC<DiaryViewProps> = ({
   const [addingToMeal, setAddingToMeal] = useState<MealType | null>(null)
 
   const [stepsInput, setStepsInput] = useState('')
-  const [showStepsEdit, setShowStepsEdit] = useState(false)
+  const [activityPanel, setActivityPanel] = useState<'steps' | 'run' | 'workout' | null>(null)
+  const [runInput, setRunInput] = useState('')
+  const [workoutInput, setWorkoutInput] = useState('')
+  const [stepsFlash, setStepsFlash] = useState(false)
+  const stepsFlashTimerRef = useRef<number | null>(null)
 
   const [weightInput, setWeightInput] = useState('')
   const [showWeightEdit, setShowWeightEdit] = useState(false)
@@ -108,6 +112,7 @@ export const DiaryView: React.FC<DiaryViewProps> = ({
   useEffect(() => {
     return () => {
       if (splashTimerRef.current) window.clearTimeout(splashTimerRef.current)
+      if (stepsFlashTimerRef.current) window.clearTimeout(stepsFlashTimerRef.current)
     }
   }, [])
 
@@ -584,7 +589,7 @@ export const DiaryView: React.FC<DiaryViewProps> = ({
           </div>
         </div>
 
-        {/* Активность и шаги */}
+        {/* Активность: шаги, бег и тренировки */}
         <div className="bio-card glass">
           <div className="widget-head">
             <div className="widget-title">
@@ -596,18 +601,92 @@ export const DiaryView: React.FC<DiaryViewProps> = ({
             </span>
           </div>
 
-          <div className="flex items-baseline justify-between">
+          <div className="flex items-baseline justify-between gap-2">
             <div className="mono" style={{ fontSize: 26, fontWeight: 800, letterSpacing: '-0.03em' }}>
               {stepsData.steps.toLocaleString('ru-RU')}
             </div>
-            <div className="mono" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-              / 10 000 шагов
+            <div className="flex items-center gap-1.5">
+              <span className="mono" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                / 10 000 шагов
+              </span>
+              <button
+                type="button"
+                className="del-btn"
+                title="Указать шаги вручную"
+                onClick={() => {
+                  setStepsInput(String(stepsData.steps || 0))
+                  setActivityPanel((cur) => (cur === 'steps' ? null : 'steps'))
+                }}
+              >
+                <KaloriumIcon name="redaktirovat" className="w-3.5 h-3.5" />
+              </button>
             </div>
           </div>
 
+          {(Number(stepsData.runKm || 0) > 0 || Number(stepsData.workoutMin || 0) > 0) && (
+            <div className="activity-extra-rows">
+              {Number(stepsData.runKm || 0) > 0 && (
+                <div className="activity-extra-row">
+                  <div className="flex items-baseline gap-1.5 min-w-0">
+                    <span className="mono text-[15px] font-bold text-[var(--text-primary)]">{stepsData.runKm} км</span>
+                    <span className="text-[12px] text-[var(--text-secondary)]">бег</span>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <span className="mono text-[11.5px] text-[var(--text-muted)]">
+                      / ~{Math.round(Number(stepsData.runKm || 0) * (profile.weightKg > 20 ? profile.weightKg : 75))} ккал
+                    </span>
+                    <button
+                      type="button"
+                      className="del-btn"
+                      title="Изменить или удалить бег"
+                      onClick={() => {
+                        setRunInput(String(stepsData.runKm || 0))
+                        setActivityPanel((cur) => (cur === 'run' ? null : 'run'))
+                      }}
+                    >
+                      <KaloriumIcon name="redaktirovat" className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
+              {Number(stepsData.workoutMin || 0) > 0 && (
+                <div className="activity-extra-row">
+                  <div className="flex items-baseline gap-1.5 min-w-0">
+                    <span className="mono text-[15px] font-bold text-[var(--text-primary)]">
+                      {Number(stepsData.workoutMin || 0) >= 60
+                        ? `${Math.floor(Number(stepsData.workoutMin || 0) / 60)} ч${Number(stepsData.workoutMin || 0) % 60 ? ` ${Number(stepsData.workoutMin || 0) % 60} м` : ''}`
+                        : `${stepsData.workoutMin} мин`}
+                    </span>
+                    <span className="text-[12px] text-[var(--text-secondary)]">зал</span>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <span className="mono text-[11.5px] text-[var(--text-muted)]">
+                      / ~{Math.round(Number(stepsData.workoutMin || 0) * ((7 * (profile.weightKg > 20 ? profile.weightKg : 75)) / 60))} ккал
+                    </span>
+                    <button
+                      type="button"
+                      className="del-btn"
+                      title="Изменить или удалить тренировку"
+                      onClick={() => {
+                        setWorkoutInput(String(stepsData.workoutMin || 0))
+                        setActivityPanel((cur) => (cur === 'workout' ? null : 'workout'))
+                      }}
+                    >
+                      <KaloriumIcon name="redaktirovat" className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           {stepsData.burnedKcal > 0 && (
-            <div className="text-[11px] text-[var(--text-muted)] mt-0.5">
-              К бюджету дня: <span className="mono font-semibold text-[var(--text-secondary)]">+{Math.round(stepsData.burnedKcal * 0.5)} ккал</span> (50% расхода)
+            <div className="activity-budget-note">
+              <span>К бюджету дня:</span>
+              <span className="mono font-semibold text-[var(--text-secondary)]">
+                +{Math.round(stepsData.burnedKcal * 0.5)} ккал
+              </span>
+              <span>(50% расхода)</span>
             </div>
           )}
 
@@ -621,58 +700,221 @@ export const DiaryView: React.FC<DiaryViewProps> = ({
             ))}
           </div>
 
-          {showStepsEdit ? (
-            <div className="flex gap-2">
-              <input
-                type="number"
-                value={stepsInput}
-                onChange={(e) => setStepsInput(e.target.value)}
-                onKeyDown={async (e) => {
-                  if (e.key === 'Enter') {
-                    await onSetSteps(Math.max(0, Number(stepsInput || 0)))
-                    setShowStepsEdit(false)
-                  }
-                }}
-                placeholder="Шаги"
-                className="bio-input mono py-2 text-sm"
-                autoFocus
-              />
-              <button
-                type="button"
-                onClick={async () => {
-                  await onSetSteps(Math.max(0, Number(stepsInput || 0)))
-                  setShowStepsEdit(false)
-                }}
-                className="pill-btn accent flex-none px-4"
-              >
-                Ок
-              </button>
-            </div>
-          ) : (
-            <div className="btn-row">
-              <button
-                type="button"
-                className="pill-btn mono"
-                onClick={async () => {
-                  const next = stepsData.steps + 1000
-                  await onSetSteps(next)
-                  onNotify?.('+1 000 шагов засчитано')
-                }}
-              >
-                +1 000 шагов
-              </button>
-              <button
-                type="button"
-                className="pill-btn flex-none px-3.5"
-                onClick={() => {
-                  setStepsInput(String(stepsData.steps || 6000))
-                  setShowStepsEdit(true)
-                }}
-              >
-                Изменить
-              </button>
+          {activityPanel === 'steps' && (
+            <div className="activity-subpanel">
+              <div className="flex gap-2">
+                <input
+                  type="number"
+                  min={0}
+                  value={stepsInput}
+                  onChange={(e) => setStepsInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      void onSetSteps(Math.max(0, Number(stepsInput || 0)))
+                      setActivityPanel(null)
+                    }
+                  }}
+                  placeholder="Шаги за день"
+                  className="bio-input mono py-2 text-sm"
+                  autoFocus
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    void onSetSteps(Math.max(0, Number(stepsInput || 0)))
+                    setActivityPanel(null)
+                  }}
+                  className="pill-btn accent flex-none px-4"
+                >
+                  Ок
+                </button>
+              </div>
             </div>
           )}
+
+          {activityPanel === 'run' && (() => {
+            const draftKm = Math.max(0, Math.min(200, Math.round((Number(runInput) || 0) * 10) / 10))
+            const effWeight = profile.weightKg > 20 ? profile.weightKg : 75
+            const draftKcal = Math.round(draftKm * effWeight)
+            return (
+              <div className="activity-subpanel">
+                <div className="activity-preview-pill">
+                  <span>
+                    Бег: <strong className="mono">{draftKm} км</strong>
+                  </span>
+                  <span className="mono text-[var(--accent-ink)] font-bold">
+                    ~{draftKcal.toLocaleString('ru-RU')} ккал
+                  </span>
+                </div>
+                <div className="activity-quick-row">
+                  {[1, 2, 5].map((km) => (
+                    <button
+                      key={km}
+                      type="button"
+                      className="chip mono"
+                      onClick={() => {
+                        const nextKm = Math.min(200, Math.round((draftKm + km) * 10) / 10)
+                        setRunInput(String(nextKm))
+                      }}
+                    >
+                      +{km} км
+                    </button>
+                  ))}
+                  {draftKm > 0 && (
+                    <button
+                      type="button"
+                      className="chip"
+                      onClick={() => setRunInput('0')}
+                    >
+                      Сброс
+                    </button>
+                  )}
+                </div>
+                <div className="flex gap-2">
+                  <input
+                    type="number"
+                    step="0.5"
+                    min={0}
+                    max={200}
+                    value={runInput}
+                    onChange={(e) => setRunInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        void onSetSteps(stepsData.steps, { runKm: draftKm })
+                        setActivityPanel(null)
+                      }
+                    }}
+                    placeholder="Дистанция, км"
+                    className="bio-input mono py-2 text-sm"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void onSetSteps(stepsData.steps, { runKm: draftKm })
+                      setActivityPanel(null)
+                    }}
+                    className="pill-btn accent flex-none px-4"
+                  >
+                    Ок
+                  </button>
+                </div>
+              </div>
+            )
+          })()}
+
+          {activityPanel === 'workout' && (() => {
+            const draftMin = Math.max(0, Math.min(600, Math.round(Number(workoutInput) || 0)))
+            const effWeight = profile.weightKg > 20 ? profile.weightKg : 75
+            const draftKcal = Math.round(draftMin * ((7 * effWeight) / 60))
+            return (
+              <div className="activity-subpanel">
+                <div className="activity-preview-pill">
+                  <span>
+                    Зал: <strong className="mono">{draftMin} мин</strong>
+                  </span>
+                  <span className="mono text-[var(--accent-ink)] font-bold">
+                    ~{draftKcal.toLocaleString('ru-RU')} ккал
+                  </span>
+                </div>
+                <div className="activity-quick-row">
+                  {[30, 60, 90].map((min) => (
+                    <button
+                      key={min}
+                      type="button"
+                      className="chip mono"
+                      onClick={() => {
+                        const nextMin = Math.min(600, draftMin + min)
+                        setWorkoutInput(String(nextMin))
+                      }}
+                    >
+                      +{min} мин
+                    </button>
+                  ))}
+                  {draftMin > 0 && (
+                    <button
+                      type="button"
+                      className="chip"
+                      onClick={() => setWorkoutInput('0')}
+                    >
+                      Сброс
+                    </button>
+                  )}
+                </div>
+                <div className="flex gap-2">
+                  <input
+                    type="number"
+                    step="5"
+                    min={0}
+                    max={600}
+                    value={workoutInput}
+                    onChange={(e) => setWorkoutInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        void onSetSteps(stepsData.steps, { workoutMin: draftMin })
+                        setActivityPanel(null)
+                      }
+                    }}
+                    placeholder="Интенсивная тренировка, мин"
+                    className="bio-input mono py-2 text-sm"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void onSetSteps(stepsData.steps, { workoutMin: draftMin })
+                      setActivityPanel(null)
+                    }}
+                    className="pill-btn accent flex-none px-4"
+                  >
+                    Ок
+                  </button>
+                </div>
+              </div>
+            )
+          })()}
+
+          <div className="activity-actions">
+            <button
+              type="button"
+              disabled={activityPanel === 'run' || activityPanel === 'workout'}
+              className={`pill-btn mono ${stepsFlash ? 'accent' : ''}`}
+              onClick={() => {
+                setStepsFlash(true)
+                if (stepsFlashTimerRef.current) window.clearTimeout(stepsFlashTimerRef.current)
+                stepsFlashTimerRef.current = window.setTimeout(() => setStepsFlash(false), 380)
+                void onSetSteps(stepsData.steps + 1000)
+              }}
+            >
+              +1 000
+            </button>
+            <button
+              type="button"
+              className={`pill-btn ${activityPanel === 'run' ? 'accent' : ''}`}
+              onClick={() => {
+                if (activityPanel === 'run') {
+                  setActivityPanel(null)
+                } else {
+                  setRunInput(String(stepsData.runKm || 0))
+                  setActivityPanel('run')
+                }
+              }}
+            >
+              Бег
+            </button>
+            <button
+              type="button"
+              className={`pill-btn ${activityPanel === 'workout' ? 'accent' : ''}`}
+              onClick={() => {
+                if (activityPanel === 'workout') {
+                  setActivityPanel(null)
+                } else {
+                  setWorkoutInput(String(stepsData.workoutMin || 0))
+                  setActivityPanel('workout')
+                }
+              }}
+            >
+              Зал
+            </button>
+          </div>
         </div>
 
         {/* Вес */}

@@ -349,6 +349,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
   const barcodeReadingRef = useRef<AbortController | null>(null)
   const recognitionRef = useRef<any>(null)
   const mediaRecorderRef = useRef<MediaRecorder | null>(null)
+  const preferServerVoiceRef = useRef(false)
   const voicePermissionRef = useRef<AbortController | null>(null)
   const silenceTimerRef = useRef<number | null>(null)
   const voiceMaxTimerRef = useRef<number | null>(null)
@@ -701,7 +702,9 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
     const hasRecorder = typeof MediaRecorder !== 'undefined' && Boolean(navigator.mediaDevices?.getUserMedia)
     const inMax = Boolean(getMaxLaunchData())
-    const useServerAudioRecorder = Boolean(aiStatus.configured && hasRecorder && (inMax || !SpeechRec))
+    const useServerAudioRecorder = Boolean(
+      aiStatus.configured && hasRecorder && (inMax || !SpeechRec || preferServerVoiceRef.current),
+    )
     if (!SpeechRec && !useServerAudioRecorder) {
       setErrorMsg('Голосовой ввод поддерживается в Chrome, Edge, Safari и MAX. Можно просто написать текстом.')
       return
@@ -924,6 +927,16 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
       clearVoiceSilenceTimer()
       setListeningTarget(null)
       stopAudioMeter()
+      if (
+        (event.error === 'network' || event.error === 'service-not-allowed') &&
+        aiStatus.configured &&
+        hasRecorder &&
+        !preferServerVoiceRef.current
+      ) {
+        preferServerVoiceRef.current = true
+        void startVoiceDictation(target)
+        return
+      }
       if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
         setErrorMsg('Клиент не разрешил диктовку. Проверьте доступ к микрофону в браузере или MAX либо введите блюдо текстом.')
       } else if (event.error === 'audio-capture' || event.error === 'network') {
@@ -2180,7 +2193,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                       ? 'bg-[var(--c-danger)] mic-pulse'
                       : !speechSupported || !secureContextOk
                         ? 'icon-btn opacity-45 cursor-not-allowed'
-                        : 'icon-btn primary'
+                        : 'icon-btn primary mic-ready'
                   }`}
                   title={
                     !secureContextOk

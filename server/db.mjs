@@ -729,10 +729,19 @@ export async function setUserWater(userId, date, ml) {
   })
 }
 
-export async function setUserSteps(userId, date, steps, burnedKcal) {
+export async function setUserSteps(userId, date, steps, burnedKcal, extras = {}) {
   return withTransaction(async (client) => {
     const res = await client.query('SELECT steps_by_date FROM users WHERE id = $1 FOR UPDATE', [userId])
-    const stepsByDate = { ...(res.rows[0]?.steps_by_date || {}), [date]: { steps, burnedKcal } }
+    const prevDay = res.rows[0]?.steps_by_date?.[date] || {}
+    const runKm = extras.runKm !== undefined ? extras.runKm : Number(prevDay.runKm || 0)
+    const workoutMin = extras.workoutMin !== undefined ? extras.workoutMin : Number(prevDay.workoutMin || 0)
+    const entry = {
+      steps,
+      burnedKcal,
+      ...(runKm > 0 ? { runKm } : {}),
+      ...(workoutMin > 0 ? { workoutMin } : {}),
+    }
+    const stepsByDate = { ...(res.rows[0]?.steps_by_date || {}), [date]: entry }
     await client.query('UPDATE users SET steps_by_date = $1::jsonb, updated_at = NOW() WHERE id = $2', [
       JSON.stringify(stepsByDate),
       userId,
