@@ -327,13 +327,24 @@ export async function getFoodsByIds(userState, ids = []) {
   return result
 }
 
+function equivalentBarcodes(code) {
+  if (!/^(?:\d{8}|\d{12,14})$/.test(code)) return [code]
+  const gtin = code.padStart(14, '0')
+  return [...new Set([code, ...[14, 13, 12, 8]
+    .map((length) => gtin.slice(-length))
+    .filter((variant) => variant.padStart(14, '0') === gtin)])]
+}
+
 export async function findBarcodeLocally(userState, rawCode) {
   const code = String(rawCode || '').replace(/\D/g, '')
   if (!code) return null
-  const customMatch = (userState?.customFoods || []).find((f) => String(f.barcode || '').replace(/\D/g, '') === code)
-  if (customMatch) return customMatch
+  const codes = equivalentBarcodes(code)
+  for (const candidate of codes) {
+    const customMatch = userState?.customFoods?.find((food) => String(food.barcode || '').replace(/\D/g, '') === candidate)
+    if (customMatch) return customMatch
+  }
   const base = await getSharedCatalogIndex()
-  return base.byBarcode.get(code) || null
+  return codes.map((candidate) => base.byBarcode.get(candidate)).find(Boolean) || null
 }
 
 function round1(val) {
@@ -370,7 +381,7 @@ export async function contributeFoodToCatalog(input) {
   const pool = await getPool()
 
   if (barcode) {
-    const existing = base.byBarcode.get(barcode)
+    const existing = equivalentBarcodes(barcode).map((candidate) => base.byBarcode.get(candidate)).find(Boolean)
     if (existing) {
       if (existing.source === 'community' || existing.source === 'barcode') {
         const mergedStores = normalizeStoreList([...(existing.stores || []), ...stores])
@@ -946,9 +957,10 @@ export async function lookupBarcodeWithCache(userState, rawCode) {
     }
   }
 
+  const externalCode = code.length === 14 && code.startsWith('0') ? code.slice(1) : code
   const endpoints = [
-    `https://ru.openfoodfacts.org/api/v2/product/${encodeURIComponent(code)}.json?fields=product_name,product_name_ru,brands,stores,categories_tags,nutriments,image_front_small_url,serving_quantity`,
-    `https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(code)}.json?fields=product_name,product_name_ru,brands,stores,categories_tags,nutriments,image_front_small_url,serving_quantity`,
+    `https://ru.openfoodfacts.org/api/v2/product/${encodeURIComponent(externalCode)}.json?fields=product_name,product_name_ru,brands,stores,categories_tags,nutriments,image_front_small_url,serving_quantity`,
+    `https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(externalCode)}.json?fields=product_name,product_name_ru,brands,stores,categories_tags,nutriments,image_front_small_url,serving_quantity`,
   ]
 
   let fetchedProduct = null

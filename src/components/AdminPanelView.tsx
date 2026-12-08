@@ -461,7 +461,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
       <main className="admin-workspace space-y-5">
       {/* Заголовок админ-панели */}
       <div className="bio-card glass flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
+        <div className="section-leading gap-3">
           <div className="w-10 h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--glass-border)] grid place-items-center">
             <KaloriumIcon name="position-api" className="w-6 h-6" />
           </div>

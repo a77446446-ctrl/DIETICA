@@ -361,7 +361,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     <form onSubmit={handleSave} className="space-y-5">
       {/* Заголовок страницы Настройки */}
       <section className="bio-card glass flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
+        <div className="section-leading gap-3">
           <div className="w-10 h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--glass-border)] grid place-items-center shrink-0">
             <KaloriumIcon name="parametry" className="settings-section-icon" />
           </div>
@@ -395,7 +395,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       {/* БЛОК 1: БИОМЕТРИЧЕСКИЕ ПАРАМЕТРЫ И ДНЕВНАЯ ЦЕЛЬ */}
       <section className="bio-card glass space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
+          <div className="section-leading gap-2.5">
             <KaloriumIcon name="parametry" className="settings-section-icon" />
             <div>
               <div className="section-title text-[17px]">Биометрические параметры и дневная цель</div>
@@ -556,7 +556,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       {/* БЛОК 3: ВИЗУАЛЬНОЕ РАСПИСАНИЕ ПРИЁМОВ ПИЩИ (24Ч) */}
       <section className="bio-card glass space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
+          <div className="section-leading gap-2.5">
             <KaloriumIcon name="raspisanie" className="settings-section-icon" />
             <div>
               <div className="section-title text-[16px]">Визуальное расписание приёмов пищи (24ч)</div>
@@ -712,6 +712,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <li><strong>Текст и голос.</strong> Сначала идёт поиск в каталоге. Учитываются указанная порция, состав и способ приготовления. Можно сказать «гречневая каша на молоке» или «на молоке гречневая каша». Для отдельных продуктов используйте «плюс» или «+». Если часть продуктов не удалось подобрать, повторите разбор кнопкой под сообщением. В карточке показано, сколько штук или ложек учтено, сколько весит одна единица и каков общий вес, если эти данные доступны. Указанный вами вес можно проверить и изменить в карточке.</li>
           <li><strong>Ложки, кусочки и яйца.</strong> Говорите обычными фразами, например «я съел два жареных яйца и выпил сладкий чай с тремя ложечками сахара». Приложение подберёт яичницу из двух яиц и чёрный чай с отдельной порцией сахара. Если указать зелёный чай, приложение сохранит этот вариант. Ложка сахара по умолчанию — чайная, 5 г. Столовая ложка — 15 г. Точный вес можно ввести в карточке.</li>
           <li><strong>Фото.</strong> Различимые продукты показываются отдельными карточками. Для подходящей записи используются КБЖУ из каталога или справочника. Для общего названия возможна оценка по сопоставимым продуктам или оценка ассистента, о чём сообщается в карточке. Вес по фото приблизительный.</li>
+          <li><strong>Штрихкод и QR.</strong> Наведите камеру на код с упаковки или выберите снимок. Приложение ищет номер товара, в том числе из QR с GTIN и Data Matrix. Если товар не найден, можно заполнить карточку по этикетке. Для обычной ссылки в QR используйте штрихкод с той же упаковки.</li>
           <li><strong>Текст и фото в одном окне.</strong> Если после диктовки вы добавили фото, вернуться к тексту можно кнопкой «К текстовому черновику» или вкладкой «Голос и текст». У фото своя подпись. Каждый разбор записывается отдельно, в выбранный приём пищи.</li>
           <li><strong>Как исправить.</strong> Поменяйте вес в карточке или нажмите «Уточнить название или приготовление». Крестик убирает лишнюю позицию. Для товара с этикеткой можно ввести точные КБЖУ через «Продукты».</li>
           <li><strong>Как записать.</strong> При включённой автозаписи уверенно распознанные позиции из базы могут попасть в дневник сразу. Оценки по фото и приблизительные оценки ассистента не попадают в общий каталог и подтверждаются кнопкой «Записать в …». Подтверждённое справочное блюдо может пополнить личную базу при записи.</li>

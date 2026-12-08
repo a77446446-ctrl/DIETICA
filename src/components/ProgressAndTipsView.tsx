@@ -260,7 +260,7 @@ export const ProgressAndTipsView: React.FC<ProgressAndTipsViewProps> = ({
       {/* Идеи блюд под остаток */}
       {activeTips.mealIdeas.length > 0 && (
         <div>
-          <div className="flex items-center gap-2 mb-3.5">
+          <div className="section-leading gap-2 mb-3.5">
             <KaloriumIcon name="tsel" className="w-5 h-5" />
             <div className="section-title">Идеи блюд под ваш остаток калорий и БЖУ</div>
           </div>
@@ -379,7 +379,7 @@ export const ProgressAndTipsView: React.FC<ProgressAndTipsViewProps> = ({
       {/* Активные поправки по анализам и быстрый переход в Настройки */}
       <section className="bio-card glass space-y-3 no-print">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
+          <div className="section-leading gap-2.5">
             <KaloriumIcon name="analizy" className="w-8 h-8" />
             <div>
               <div className="section-title text-[16px]">Учёт здоровья и параметров рациона</div>

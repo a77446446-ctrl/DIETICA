@@ -13,6 +13,8 @@ import type {
 import { DEFAULT_MEAL_SCHEDULE, MEAL_LABELS, analyzeTextLocally, canAutoLogFood, guessMealBySchedule, updateTeaSugarFromText } from '@/lib/nutrition'
 import { evaluateFoodAgainstHealth } from '@/lib/healthLabs'
 import { api } from '@/lib/api'
+import { getMaxLaunchData, readMaxQrCode, requestMaxCameraAccess, requestMaxMicrophoneAccess } from '@/lib/max'
+import { getProductCode } from '@/lib/productCode'
 import { FoodArt } from './FoodArt'
 import { KaloriumIcon } from './KaloriumIcons'
 import { LabAdvice } from './LabAdvice'
@@ -84,7 +86,8 @@ function AnalyzingBanner({ title, subtitle }: { title: string; subtitle: string 
 function compressImageDataUrl(source: HTMLVideoElement | HTMLImageElement, maxSide = 768): string {
   const w = source instanceof HTMLVideoElement ? source.videoWidth : source.naturalWidth
   const h = source instanceof HTMLVideoElement ? source.videoHeight : source.naturalHeight
-  const scale = Math.min(1, maxSide / Math.max(w || 1, h || 1))
+  if (!w || !h) return ''
+  const scale = Math.min(1, maxSide / Math.max(w, h))
   const canvas = document.createElement('canvas')
   canvas.width = Math.max(1, Math.round(w * scale))
   canvas.height = Math.max(1, Math.round(h * scale))
@@ -147,6 +150,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
   const [lastQueryText, setLastQueryText] = useState('')
   const [capturedImage, setCapturedImage] = useState<string | null>(null)
   const [cameraActive, setCameraActive] = useState(false)
+  const [cameraOpening, setCameraOpening] = useState(false)
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment')
   const [cameraError, setCameraError] = useState('')
   const [listeningTarget, setListeningTarget] = useState<'main' | 'clarify' | null>(null)
@@ -154,7 +158,6 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
   const mainListening = listeningTarget === 'main'
   const clarifyListening = listeningTarget === 'clarify'
   const [speechSupported, setSpeechSupported] = useState(false)
-  const [barcodeDetectorSupported, setBarcodeDetectorSupported] = useState(false)
   const [secureContextOk, setSecureContextOk] = useState(true)
   const [barLevels, setBarLevels] = useState<number[]>(IDLE_BARS)
   const [soundActive, setSoundActive] = useState(false)
@@ -174,6 +177,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
   const [autoSavedIds, setAutoSavedIds] = useState<string[]>([])
   const [manualSaved, setManualSaved] = useState(false)
   const [barcodeSaved, setBarcodeSaved] = useState(false)
+  const [readingBarcode, setReadingBarcode] = useState(false)
   const [savingBarcode, setSavingBarcode] = useState(false)
   const saving = savingDraft || savingBarcode
 
@@ -212,8 +216,12 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
 
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const streamRef = useRef<MediaStream | null>(null)
+  const cameraPermissionRef = useRef<AbortController | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const barcodeFileRef = useRef<HTMLInputElement | null>(null)
+  const barcodeReadingRef = useRef<AbortController | null>(null)
   const recognitionRef = useRef<any>(null)
+  const voicePermissionRef = useRef<AbortController | null>(null)
   const silenceTimerRef = useRef<number | null>(null)
   const voiceAbortRef = useRef(false)
   const audioCtxRef = useRef<AudioContext | null>(null)
@@ -224,7 +232,6 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
   useEffect(() => {
     const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
     setSpeechSupported(Boolean(SpeechRec))
-    setBarcodeDetectorSupported(typeof (window as any).BarcodeDetector === 'function')
     setSecureContextOk(typeof window === 'undefined' ? true : window.isSecureContext !== false)
   }, [])
 
@@ -252,14 +259,18 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     setBarLevels(IDLE_BARS)
   }
 
-  const startAudioMeter = async () => {
+  const startAudioMeter = async (recognition: object, providedStream?: MediaStream) => {
     stopAudioMeter()
-    if (!navigator.mediaDevices?.getUserMedia) return
+    if (!providedStream && !navigator.mediaDevices?.getUserMedia) return
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
+      const stream = providedStream || await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true },
         video: false,
       })
+      if (recognitionRef.current !== recognition) {
+        for (const track of stream.getTracks()) track.stop()
+        return
+      }
       audioStreamRef.current = stream
       const AudioCtx = window.AudioContext || (window as any).webkitAudioContext
       if (!AudioCtx) return
@@ -311,6 +322,9 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     setPhotoCaption('')
     setClarifyInput('')
     setLastQueryText('')
+    setBarcodeMissingCode('')
+    setBarcodeInput('')
+    setBarcodeSaved(false)
     if (!open) {
       stopCamera()
       stopListening(true)
@@ -338,7 +352,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
 
     if (initialQuery) {
       void runAnalysis({ text: initialQuery, textSource: 'text' })
-    } else if (autoStartVoice && initialMode === 'voice') {
+    } else if (autoStartVoice && initialMode === 'voice' && !getMaxLaunchData()) {
       const timer = window.setTimeout(() => {
         startVoiceDictation('main')
       }, 120)
@@ -367,10 +381,20 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
       stopCamera()
     }
     return () => stopCamera()
-  }, [open, mode, facingMode, capturedImage, aiStatus.configured])
+  }, [open, mode, initialMode, facingMode, capturedImage, aiStatus.configured])
 
   const stopCamera = () => {
     cameraEpoch.current++
+    cameraPermissionRef.current?.abort()
+    cameraPermissionRef.current = null
+    barcodeReadingRef.current?.abort()
+    barcodeReadingRef.current = null
+    setReadingBarcode(false)
+    const video = videoRef.current
+    if (video?.srcObject) {
+      video.pause()
+      video.srcObject = null
+    }
     if (streamRef.current) {
       for (const track of streamRef.current.getTracks()) {
         track.stop()
@@ -378,6 +402,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
       streamRef.current = null
     }
     setCameraActive(false)
+    setCameraOpening(false)
   }
 
   const startCamera = async () => {
@@ -392,24 +417,36 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     }
     stopCamera()
     const request = cameraEpoch.current
+    const permission = new AbortController()
+    cameraPermissionRef.current = permission
+    setCameraOpening(true)
     try {
+      await requestMaxCameraAccess(permission.signal)
+      permission.signal.throwIfAborted()
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode, width: { ideal: 1280 }, height: { ideal: 960 } },
+        video: { facingMode: mode === 'barcode' ? 'environment' : facingMode, width: { ideal: 1280 }, height: { ideal: 960 } },
         audio: false,
       })
-      if (request !== cameraEpoch.current) {
+      const video = videoRef.current
+      if (request !== cameraEpoch.current || !video) {
         for (const track of stream.getTracks()) track.stop()
         return
       }
       streamRef.current = stream
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream
-        await videoRef.current.play()
-      }
+      video.srcObject = stream
+      await video.play()
       if (request === cameraEpoch.current) setCameraActive(true)
-    } catch {
+    } catch (error) {
       if (request !== cameraEpoch.current) return
-      setCameraError('Не удалось открыть живую камеру (можно нажать «Выбрать фото» — на телефоне это тоже открывает камеру).')
+      stopCamera()
+      setCameraError(error instanceof Error && !(error instanceof DOMException)
+        ? error.message
+        : 'Камера недоступна. Проверьте разрешение на камеру или выберите снимок.')
+    } finally {
+      if (request === cameraEpoch.current) {
+        cameraPermissionRef.current = null
+        setCameraOpening(false)
+      }
     }
   }
 
@@ -421,20 +458,27 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
   }
 
   const stopListening = (abort = false) => {
+    voicePermissionRef.current?.abort()
+    voicePermissionRef.current = null
     clearVoiceSilenceTimer()
     voiceAbortRef.current = abort
     try {
       const recognition = recognitionRef.current
-      if (abort) recognitionRef.current = null
-      recognition?.stop()
+      if (abort) {
+        recognitionRef.current = null
+        recognition?.abort()
+      } else if (recognition) {
+        recognition.stop()
+        return
+      }
     } catch {
-      // ignore
+      recognitionRef.current = null
     }
     setListeningTarget(null)
     stopAudioMeter()
   }
 
-  const startVoiceDictation = (target: 'main' | 'clarify') => {
+  const startVoiceDictation = async (target: 'main' | 'clarify') => {
     if (!secureContextOk) {
       setErrorMsg('Голосовой ввод через микрофон работает только по HTTPS. Введите блюдо текстом в строку ниже.')
       return
@@ -444,19 +488,50 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
       setErrorMsg('Голосовой ввод поддерживается в Chrome, Edge и Safari. Можно просто написать текстом.')
       return
     }
-    if (listening) {
+    if (listening || voicePermissionRef.current || recognitionRef.current) {
       stopListening(false)
       return
     }
     setErrorMsg('')
     voiceAbortRef.current = false
+    setListeningTarget(target)
+
+    let stream: MediaStream | undefined
+    if (getMaxLaunchData()) {
+      const permission = new AbortController()
+      voicePermissionRef.current = permission
+      try {
+        await requestMaxMicrophoneAccess(permission.signal)
+        permission.signal.throwIfAborted()
+        if (!navigator.mediaDevices?.getUserMedia) {
+          throw new Error('В этом окне MAX микрофон недоступен. Введите блюдо текстом или попробуйте другой клиент MAX.')
+        }
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+        if (permission.signal.aborted) {
+          for (const track of stream.getTracks()) track.stop()
+          return
+        }
+      } catch (error) {
+        if (!permission.signal.aborted) {
+          setListeningTarget(null)
+          setErrorMsg(error instanceof DOMException
+            ? error.name === 'NotFoundError'
+              ? 'Микрофон не найден. Подключите микрофон или введите блюдо текстом.'
+              : 'Браузер или устройство не дали доступ к микрофону. Проверьте разрешения MAX и браузера либо введите блюдо текстом.'
+            : error instanceof Error ? error.message : 'Не удалось открыть микрофон. Введите блюдо текстом.')
+        }
+        return
+      } finally {
+        if (voicePermissionRef.current === permission) voicePermissionRef.current = null
+      }
+    }
+
     const rec = new SpeechRec()
     rec.lang = 'ru-RU'
     rec.interimResults = true
     rec.continuous = true
     recognitionRef.current = rec
-    setListeningTarget(target)
-    void startAudioMeter()
+    void startAudioMeter(rec, stream)
 
     const scheduleSilenceStop = (ms: number) => {
       clearVoiceSilenceTimer()
@@ -501,11 +576,17 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
         else setClarifyInput(combined)
       }
     }
-    rec.onerror = () => {
+    rec.onerror = (event: { error: string }) => {
       if (recognitionRef.current !== rec) return
+      recognitionRef.current = null
       clearVoiceSilenceTimer()
       setListeningTarget(null)
       stopAudioMeter()
+      if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+        setErrorMsg('Клиент не разрешил диктовку. Проверьте доступ к микрофону в браузере или MAX либо введите блюдо текстом.')
+      } else if (event.error === 'audio-capture' || event.error === 'network') {
+        setErrorMsg('Не удалось запустить распознавание речи. Проверьте микрофон и соединение либо введите блюдо текстом.')
+      }
     }
     rec.onend = () => {
       if (recognitionRef.current !== rec) return
@@ -522,11 +603,15 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
       }
     }
     try {
-      rec.start()
+      const track = stream?.getAudioTracks()[0]
+      if (track) rec.start(track)
+      else rec.start()
     } catch {
+      recognitionRef.current = null
       clearVoiceSilenceTimer()
       setListeningTarget(null)
       stopAudioMeter()
+      setErrorMsg('Не удалось начать голосовой ввод в этом окне. Введите блюдо текстом.')
     }
   }
 
@@ -858,7 +943,10 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
           ? 'Ассистент не успел распознать фото вовремя. Попробуйте добавить короткую подпись или повторить анализ.'
           : 'Ассистент не успел завершить разбор вовремя. Можно повторить запрос или выбрать блюдо из базы.'
         : rawMsg || 'Не удалось выполнить разбор'
-      setErrorMsg(friendlyMsg)
+      const code = (err as { code?: string } | undefined)?.code
+      setErrorMsg(imageToSend && code === 'AI_RATE_LIMIT'
+        ? `${friendlyMsg} Можно добавить подпись к фото, чтобы подобрать продукты по тексту.`
+        : friendlyMsg)
     } finally {
       if (epoch === analysisEpoch.current) {
         setLoading(false)
@@ -915,11 +1003,14 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
   }
 
   const handleBarcodeLookup = async (codeOverride?: string) => {
-    const code = (codeOverride ?? barcodeInput).replace(/\D/g, '')
+    const code = getProductCode((codeOverride ?? barcodeInput).replace(/[\s-]/g, ''))
     if (!code) {
-      setErrorMsg('Введите цифры штрихкода с упаковки')
+      setErrorMsg('Введите номер штрихкода с упаковки (8, 12, 13 или 14 цифр).')
       return
     }
+    const request = ++analysisEpoch.current
+    stopCamera()
+    setBarcodeInput(code)
     setBarcodeSaved(false)
     setBarcodeProduct(null)
     setSaveError('')
@@ -928,6 +1019,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     setErrorMsg('')
     try {
       const res = await api.lookupBarcode(code)
+      if (request !== analysisEpoch.current) return
       const { product } = res
       setBarcodeProduct({ ...product, grams: product.defaultGrams || 100 })
       if (res.catalogTotal !== undefined) {
@@ -937,6 +1029,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
         onNotify?.('Товар найден и сохранён в общую базу «Диетика»')
       }
     } catch (err) {
+      if (request !== analysisEpoch.current) return
       const status = (err as { status?: number })?.status
       setBarcodeProduct(null)
       if (status === 404) {
@@ -947,7 +1040,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
         setErrorMsg(err instanceof Error ? err.message : 'Штрихкод не найден')
       }
     } finally {
-      setLoading(false)
+      if (request === analysisEpoch.current) setLoading(false)
     }
   }
 
@@ -1005,26 +1098,81 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     }
   }
 
-  const scanBarcodeFromCamera = async () => {
-    const Detector = (window as any).BarcodeDetector
-    if (!Detector || !videoRef.current) {
-      setErrorMsg('Автосканер камеры поддерживается не во всех браузерах — просто введите цифры штрихкода ниже.')
-      return
-    }
+  const readBarcode = async (image?: File) => {
+    stopCamera()
+    const scan = new AbortController()
+    barcodeReadingRef.current = scan
+    setReadingBarcode(true)
+    setErrorMsg('')
+    setCameraError('')
     try {
-      const detector = new Detector({ formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e'] })
-      const codes = await detector.detect(videoRef.current)
-      if (codes && codes.length > 0 && codes[0].rawValue) {
-        const found = String(codes[0].rawValue)
-        setBarcodeInput(found)
-        await handleBarcodeLookup(found)
-      } else {
-        setErrorMsg('Штрихкод не попал в фокус — поднесите ближе или введите цифры.')
-      }
+      const read = image
+        ? await (await import('@/lib/productScanner')).scanProductCode(image)
+        : await readMaxQrCode(scan.signal).then((value) => ({
+          code: value ? getProductCode(value, 'QRCode') : null, unrecognized: Boolean(value),
+        }))
+      if (scan.signal.aborted) return
+      if (read.code) await handleBarcodeLookup(read.code)
+      else if (read.unrecognized) setErrorMsg('В этом коде нет номера товара. Попробуйте код с упаковки или введите его цифры.')
+      else if (image) setErrorMsg('На снимке код не считался. Поднесите упаковку ближе или введите цифры.')
     } catch {
-      setErrorMsg('Не удалось считать штрихкод камерой — введите цифры вручную.')
+      if (!scan.signal.aborted) {
+        setErrorMsg('Не удалось считать код. Попробуйте ещё раз или введите цифры с упаковки.')
+      }
+    } finally {
+      if (barcodeReadingRef.current === scan) {
+        barcodeReadingRef.current = null
+        setReadingBarcode(false)
+      }
     }
   }
+
+  useEffect(() => {
+    if (!open || mode !== 'barcode' || !cameraActive) return
+    const video = videoRef.current
+    if (!video) return
+
+    const canvas = document.createElement('canvas')
+    const context = canvas.getContext('2d', { willReadFrequently: true })
+    if (!context) return
+    const request = cameraEpoch.current
+    let timer: number | undefined
+    let stopped = false
+    const active = () => !stopped && request === cameraEpoch.current
+
+    const scan = async () => {
+      try {
+        if (video.readyState >= 2 && video.videoWidth && video.videoHeight) {
+          const scale = Math.min(1, 960 / Math.max(video.videoWidth, video.videoHeight))
+          const width = Math.round(video.videoWidth * scale)
+          const height = Math.round(video.videoHeight * scale)
+          if (canvas.width !== width) canvas.width = width
+          if (canvas.height !== height) canvas.height = height
+          context.drawImage(video, 0, 0, width, height)
+          const { scanProductCode } = await import('@/lib/productScanner')
+          if (!active()) return
+          const { code, unrecognized } = await scanProductCode(context.getImageData(0, 0, width, height))
+          if (!active()) return
+          if (code) {
+            void handleBarcodeLookup(code)
+            return
+          }
+          if (unrecognized) setCameraError('Наведите камеру на код товара с упаковки.')
+        }
+        if (active()) timer = window.setTimeout(scan, 280)
+      } catch {
+        if (!active()) return
+        stopCamera()
+        setCameraError('Не удалось запустить сканер. Попробуйте выбрать снимок или введите цифры.')
+      }
+    }
+
+    void scan()
+    return () => {
+      stopped = true
+      window.clearTimeout(timer)
+    }
+  }, [open, mode, cameraActive])
 
   const updateDraftGrams = (idx: number, newGrams: number) => {
     setDraftItems((prev) =>
@@ -1211,6 +1359,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     setErrorMsg('')
     setSaveError('')
     setBarcodeProduct(null)
+    setBarcodeMissingCode('')
     setBarcodeSaved(false)
     setResult(draft?.result ?? null)
     setDraftItems(draft?.items ?? [])
@@ -1247,7 +1396,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     forceAi: aiStatus.configured && !isPhoto,
   })
   const showDiaryAction = isBarcode
-    ? !loading && Boolean(barcodeProduct)
+    ? !loading && !readingBarcode && Boolean(barcodeProduct)
     : (!loading || clarifying) && draftItems.length > 0
   const recorded = isBarcode ? barcodeSaved : manualSaved
   const recordVerb = !isBarcode && autoSavedIds.length ? 'Обновить' : 'Записать'
@@ -1276,7 +1425,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
         <div
           className="assistant-header"
         >
-          <div className="flex items-center gap-3">
+          <div className="section-leading gap-3">
             <div className="w-9 h-9 rounded-xl bg-[var(--input-bg)] border border-[var(--glass-border)] grid place-items-center shrink-0">
               <KaloriumIcon name="kalorium" className="w-6 h-6" />
             </div>
@@ -1306,7 +1455,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                 className={`chip ${mode === 'camera' ? 'active' : ''}`}
               >
                 <KaloriumIcon name="foto-edy" className="w-4 h-4" variant={mode === 'camera' ? 'on-accent' : 'default'} />
-                Фото еды
+                <span>Фото еды</span>
               </button>
               <button
                 type="button"
@@ -1315,7 +1464,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                 className={`chip ${mode === 'voice' ? 'active' : ''}`}
               >
                 <KaloriumIcon name="golos" className="w-4 h-4" variant={mode === 'voice' ? 'on-accent' : 'default'} />
-                Голос и текст
+                <span>Голос и текст</span>
               </button>
               <button
                 type="button"
@@ -1324,7 +1473,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                 className={`chip ${mode === 'barcode' ? 'active' : ''}`}
               >
                 <KaloriumIcon name="shtrihkod" className="w-4 h-4" variant={mode === 'barcode' ? 'on-accent' : 'default'} />
-                Штрихкод
+                <span>Штрихкод и QR</span>
               </button>
             </div>
 
@@ -1412,12 +1561,12 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
               ) : (
                 <>
                   {!capturedImage ? (
-                    <div className="scan-stage w-full h-56 sm:h-64">
-                      <video ref={videoRef} playsInline muted className="w-full h-full object-cover" />
+                    <div className="scan-stage food-photo-stage">
+                      <video ref={videoRef} autoPlay playsInline muted className={cameraActive ? '' : 'invisible'} />
                       {!cameraActive && (
                         <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center bg-black/45">
                           <p className="text-sm font-semibold text-white/90 max-w-xs">
-                            {cameraError || 'Включаем камеру...'}
+                            {cameraError || (cameraOpening ? 'Включаем камеру…' : 'Откройте камеру или выберите снимок.')}
                           </p>
                           <button
                             type="button"
@@ -1425,8 +1574,13 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                             className="mt-4 pill-btn accent flex-none px-5 py-2.5"
                           >
                             <KaloriumIcon name="zagruzit-foto" className="w-4 h-4" />
-                            Выбрать фото или снять с телефона
+                            Выбрать фото
                           </button>
+                          {!cameraOpening && (
+                            <button type="button" onClick={() => void startCamera()} className="mt-2 pill-btn">
+                              Включить камеру
+                            </button>
+                          )}
                         </div>
                       )}
                       {cameraActive && (
@@ -1458,12 +1612,11 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                       )}
                     </div>
                   ) : (
-                    <div className="scan-stage w-full h-56 sm:h-64">
+                    <div className="scan-stage food-photo-stage">
                       {loading && <div className="laser-line scanning" />}
                       <img
                         src={capturedImage}
                         alt="Снимок блюда"
-                        className="max-w-full max-h-full w-auto h-auto object-contain"
                       />
                       <button
                         type="button"
@@ -1493,8 +1646,8 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                       autoComplete="off"
                       value={photoCaption}
                       onChange={(e) => setPhotoCaption(e.target.value)}
-                      placeholder="Подпись к фото (необязательно), например: «это домашний борщ, ~300 г»"
-                      className="bio-input flex-1 text-sm"
+                      placeholder="Подпись к фото"
+                      className="bio-input min-w-0 flex-1 text-sm"
                     />
                     {capturedImage && (
                       <button
@@ -1637,62 +1790,64 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
           {/* РЕЖИМ ШТРИХКОД */}
           {mode === 'barcode' && (
             <div className="space-y-3">
-              <div className="scan-stage w-full h-48 relative">
-                <video ref={videoRef} playsInline muted className="w-full h-full object-cover" />
-                <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
-                  <div
-                    style={{
-                      width: 210,
-                      height: 96,
-                      border: '2px solid var(--accent-1)',
-                      borderRadius: 14,
-                      position: 'relative',
-                      overflow: 'hidden',
-                      display: 'grid',
-                      placeItems: 'center',
-                      background: 'rgba(6, 7, 10, 0.25)',
-                    }}
-                  >
-                    <div className="laser-line scanning" style={{ height: 2 }} />
-                    {!cameraActive && (
-                      <span className="text-[11px] text-white/75 px-3 text-center">
-                        {!barcodeDetectorSupported
-                          ? 'Автосканер не поддерживается браузером — введите цифры ниже'
-                          : 'Наведите камеру или введите цифры ниже'}
-                      </span>
-                    )}
+              <div className={`scan-stage barcode-stage ${cameraActive ? 'is-live' : ''}`}>
+                <video ref={videoRef} autoPlay playsInline muted className={cameraActive ? '' : 'invisible'} />
+                {cameraActive ? (
+                  <>
+                    <div className="barcode-target" aria-hidden="true"><div className="laser-line scanning" /></div>
+                    <span className="barcode-camera-caption" role="status">{cameraError || 'Наведите камеру на код'}</span>
+                  </>
+                ) : (
+                  <div className="barcode-camera-message" role="status">
+                    <KaloriumIcon name="shtrihkod" className="w-7 h-7" />
+                    <p>{loading ? 'Ищем товар по коду…' : readingBarcode ? 'Считываем код…' : cameraOpening ? 'Включаем камеру…'
+                      : cameraError || (barcodeProduct || barcodeMissingCode ? 'Код считан' : 'Отсканируйте код с упаковки')}</p>
                   </div>
-                </div>
-                {cameraActive && barcodeDetectorSupported && (
-                  <button
-                    type="button"
-                    onClick={() => void scanBarcodeFromCamera()}
-                    className="absolute bottom-3 pill-btn accent flex-none px-4 py-1.5 z-20"
-                  >
-                    Считать штрихкод
-                  </button>
-                )}
-                {cameraActive && !barcodeDetectorSupported && (
-                  <span className="absolute bottom-2.5 text-[11px] px-3 py-1 rounded-full bg-black/70 text-white/85 z-20">
-                    В этом браузере введите цифры штрихкода вручную
-                  </span>
                 )}
               </div>
-
+              <div className="flex flex-wrap gap-2">
+                {!cameraActive && !cameraOpening && (
+                  <button type="button" className="chip" disabled={loading || readingBarcode} onClick={() => {
+                    setBarcodeProduct(null)
+                    setBarcodeMissingCode('')
+                    setBarcodeSaved(false)
+                    setErrorMsg('')
+                    void startCamera()
+                  }}>
+                    {barcodeProduct || barcodeMissingCode ? 'Сканировать другой код' : 'Включить камеру'}
+                  </button>
+                )}
+                <button type="button" className="chip" disabled={loading || readingBarcode} onClick={() => barcodeFileRef.current?.click()}>
+                  Считать со снимка
+                </button>
+                {Boolean(getMaxLaunchData()) && !cameraActive && !cameraOpening && (
+                  <button type="button" className="chip" disabled={loading || readingBarcode} onClick={() => void readBarcode()}>
+                    Сканер QR в MAX
+                  </button>
+                )}
+              </div>
+              <input ref={barcodeFileRef} type="file" accept="image/*" className="hidden"
+                onChange={(event) => {
+                  const file = event.currentTarget.files?.[0]
+                  event.currentTarget.value = ''
+                  if (file) void readBarcode(file)
+                }} />
               <div className="flex gap-2">
                 <input
                   type="text"
+                  inputMode="numeric"
+                  aria-label="Цифры штрихкода"
                   value={barcodeInput}
                   onChange={(e) => setBarcodeInput(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter') void handleBarcodeLookup()
+                    if (e.key === 'Enter' && !loading && !readingBarcode) void handleBarcodeLookup()
                   }}
-                  placeholder="Цифры штрихкода (например, 4607025392408)"
-                  className="bio-input mono flex-1 text-sm"
+                  placeholder="Цифры штрихкода"
+                  className="bio-input mono min-w-0 flex-1 text-sm"
                 />
                 <button
                   type="button"
-                  disabled={loading}
+                  disabled={loading || readingBarcode}
                   onClick={() => void handleBarcodeLookup()}
                   className="pill-btn accent flex-none px-5"
                 >
@@ -1700,7 +1855,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                 </button>
               </div>
 
-              {barcodeMissingCode && !barcodeProduct && (
+              {barcodeMissingCode && !barcodeProduct && !readingBarcode && (
                 <form
                   onSubmit={handleSaveMissingBarcode}
                   className="rounded-2xl p-4 border border-[var(--glass-border-hover)] bg-[var(--input-bg)] space-y-3"
@@ -1808,7 +1963,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                 </form>
               )}
 
-              {barcodeProduct && (
+              {barcodeProduct && !readingBarcode && (
                 <div className="rounded-2xl p-4 border border-[var(--glass-border-hover)] bg-[var(--accent-soft)] space-y-3">
                   <div className="flex items-center gap-3">
                     <FoodArt iconKey={barcodeProduct.iconKey || 'dish'} imageUrl={barcodeProduct.imageUrl} size="md" alt={barcodeProduct.name} />

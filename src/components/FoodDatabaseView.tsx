@@ -814,7 +814,7 @@ export const FoodDatabaseView: React.FC<FoodDatabaseViewProps> = ({
       {/* Панель поиска и фильтров */}
       <section className="bio-card glass space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
+          <div className="section-leading gap-2.5">
             <KaloriumIcon name="baza-produktov" className="w-6 h-6" />
             <div>
               <h2 className="text-lg font-extrabold tracking-tight text-[var(--text-primary)]">

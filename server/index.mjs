@@ -142,6 +142,7 @@ const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
   '.mjs': 'application/javascript; charset=utf-8',
+  '.wasm': 'application/wasm',
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml',
@@ -320,7 +321,7 @@ async function saveAiUsage(snapshot, providerUsage, failure) {
 
 function describeAiFailureSummary(err) {
   if (err?.isTimeout) return 'Истекло время ожидания PositionAPI'
-  if (err?.statusCode === 429) return 'Высокая нагрузка на серверы PositionAPI (429)'
+  if (err?.statusCode === 429) return 'PositionAPI ограничил запросы (429)'
   if (err?.statusCode === 402) return 'Исчерпан баланс PositionAPI (402)'
   if (err?.statusCode === 401 || err?.statusCode === 403) return `Ошибка авторизации PositionAPI (${err.statusCode})`
   return 'Ошибка ответа PositionAPI'
@@ -329,7 +330,7 @@ function describeAiFailureSummary(err) {
 function sendAiFailure(res, error) {
   if (error.isTimeout) return sendJson(res, 504, { error: 'Ассистент «Диетика» не успел ответить вовремя.', code: 'AI_TIMEOUT' })
   if (error.statusCode === 429) {
-    return sendJson(res, 429, { error: 'Удалённые серверы распознавания сейчас перегружены. Ключ активен — повторите попытку чуть позже.', code: 'AI_RATE_LIMIT' })
+    return sendJson(res, 429, { error: 'Сервис распознавания ограничил запросы. Повторите попытку позже.', code: 'AI_RATE_LIMIT' })
   }
   if (error.statusCode === 402) return sendJson(res, 402, { error: 'Умный анализ «Диетика» временно ограничен по лимиту.', code: 'AI_NO_BALANCE' })
   if (error.statusCode === 401 || error.statusCode === 403) {

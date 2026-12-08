@@ -2942,6 +2942,10 @@ body:has(.assistant-sheet[open]) { overflow: hidden; }
 
 .lab-advice p { margin-top: 2px; color: var(--text-secondary); }
 
+.section-leading { display: flex; align-items: flex-start; min-width: 0; }
+.section-leading > :first-child { flex-shrink: 0; }
+.section-leading > :last-child { min-width: 0; }
+
 .settings-section-icon {
   width: 24px;
   height: 24px;
@@ -2973,7 +2977,7 @@ body:has(.assistant-sheet[open]) { overflow: hidden; }
 .lab-table thead th:first-child { width: 34%; }
 .lab-table thead th:nth-child(2) { width: 24%; }
 .lab-table thead th:nth-child(3) { width: 18%; }
-.lab-table th, .lab-table td { padding: 10px 12px; vertical-align: middle; overflow-wrap: anywhere; }
+.lab-table th, .lab-table td { padding: 10px 12px; vertical-align: middle; }
 .lab-table tbody tr {
   border-top: 1px solid var(--glass-border);
   background: transparent;
@@ -3047,14 +3051,19 @@ body:has(.assistant-sheet[open]) { overflow: hidden; }
     background-position: right 11px center;
     background-size: 14px 14px;
   }
-  .lab-table th, .lab-table td { padding: 8px 6px; }
-  .lab-table thead th:first-child { width: 37%; }
-  .lab-table thead th:nth-child(2) { width: 33%; }
+  .lab-table { font-size: 12px; }
+  .lab-table thead { font-size: 10px; letter-spacing: 0.02em; }
+  .lab-table th, .lab-table td { padding: 8px 5px; }
+  .lab-table th:first-child { padding-left: 8px; }
+  .lab-table thead th:first-child { width: 42%; }
+  .lab-table thead th:nth-child(2) { width: 27%; }
   .lab-table .lab-reference { display: none; }
   .lab-mobile-reference { display: inline; }
-  .lab-table .bio-input, .lab-table .bio-select { font-size: 12px; padding: 5px 7px; }
-  .lab-table .bio-select { padding-right: 24px; background-position: right 7px center; background-size: 12px 12px; }
-  .lab-status-pill { font-size: 11px; gap: 5px; }
+  .lab-table .bio-input { appearance: textfield; font-size: 12px; padding: 5px 6px; }
+  .lab-table .bio-input::-webkit-inner-spin-button { appearance: none; }
+  .lab-table .bio-select { font-size: 10px; padding: 5px 13px 5px 4px; background-position: right 3px center; background-size: 9px 9px; }
+  .lab-status-pill { font-size: 10.5px; gap: 4px; }
+  .lab-status-pill::before { width: 5px; height: 5px; }
 }
 
 .admin-shell {
@@ -3109,10 +3118,19 @@ body:has(.assistant-sheet[open]) { overflow: hidden; }
   .assistant-auto-meal { justify-self: end; max-width: 100%; text-align: center; }
   .assistant-modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .assistant-meals { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
-  .assistant-modes .chip,
   .assistant-meals .chip,
   .assistant-auto-meal { justify-content: center; gap: 4px; padding-inline: 4px; white-space: normal; }
   .assistant-modes :is(.kal-icon, .interface-icon) { width: 14px; height: 14px; flex-shrink: 0; }
+  .assistant-modes .chip {
+    flex-direction: column;
+    justify-content: center;
+    gap: 3px;
+    min-height: 46px;
+    padding: 4px 2px;
+    border-radius: 12px;
+    line-height: 1.15;
+    white-space: nowrap;
+  }
 }
 
 @media (max-width: 460px) {
@@ -3198,6 +3216,52 @@ body:has(.assistant-sheet[open]) { overflow: hidden; }
   display: grid;
   place-items: center;
   overflow: hidden;
+}
+
+.food-photo-stage { height: clamp(200px, 34dvh, 256px); background: #080d11; }
+.food-photo-stage > :is(img, video),
+.barcode-stage > video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: center;
+  pointer-events: none;
+}
+.barcode-stage { min-height: 112px; }
+.barcode-stage.is-live { height: clamp(180px, 35dvh, 260px); background: #080d11; }
+.barcode-camera-message {
+  display: grid;
+  justify-items: center;
+  gap: 7px;
+  position: relative;
+  padding: 14px;
+  text-align: center;
+  font-size: 12px;
+  color: #c9d6de;
+}
+.barcode-target {
+  width: min(74%, 240px);
+  height: 48%;
+  position: relative;
+  border: 2px solid var(--accent-1);
+  border-radius: 14px;
+  overflow: hidden;
+  box-shadow: 0 0 0 240px rgb(3 5 8 / 28%);
+  pointer-events: none;
+}
+.barcode-target .laser-line { height: 2px; }
+.barcode-camera-caption {
+  position: absolute;
+  bottom: 8px;
+  max-width: calc(100% - 16px);
+  padding: 4px 9px;
+  border-radius: 10px;
+  text-align: center;
+  background: rgb(3 5 8 / 80%);
+  color: #fff;
+  font-size: 11px;
 }
 
 .laser-line {
@@ -3333,12 +3397,12 @@ body:has(.assistant-sheet[open]) { overflow: hidden; }
 .mobile-dock {
   display: none;
   position: fixed;
-  left: 10px;
-  right: 10px;
-  bottom: max(10px, env(safe-area-inset-bottom));
+  left: 0;
+  right: 0;
+  bottom: 0;
   z-index: 60;
-  border-radius: 22px;
-  padding: 7px 6px;
+  border-radius: 20px 20px 0 0;
+  padding: 5px max(5px, env(safe-area-inset-right)) calc(5px + env(safe-area-inset-bottom)) max(5px, env(safe-area-inset-left));
   justify-content: space-around;
   align-items: center;
   background: rgba(15, 17, 23, 0.97);
@@ -3383,7 +3447,7 @@ body:has(.assistant-sheet[open]) { overflow: hidden; }
 .dock-cam-btn {
   width: 50px;
   height: 50px;
-  margin: -20px 4px 0;
+  margin: -8px 3px 0;
   border-radius: 999px;
   background: var(--accent-gradient);
   color: var(--accent-content);
@@ -3466,7 +3530,7 @@ body:has(.assistant-sheet[open]) { overflow: hidden; }
   }
   .workspace {
     margin-left: 0;
-    padding: 12px 12px 132px;
+    padding: 12px 12px calc(88px + env(safe-area-inset-bottom));
   }
   .topbar {
     grid-template-areas: "meta" "entry" "date";

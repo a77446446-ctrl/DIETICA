@@ -3,6 +3,7 @@ import { Readable } from 'node:stream'
 import { after, test } from 'node:test'
 import { evaluateFoodAgainstHealth, filterMealIdeas, parseLabTable, resolveHealthProfile } from '../src/lib/healthLabs.ts'
 import { BUILTIN_FOODS } from '../src/data/foods.ts'
+import { getProductCode } from '../src/lib/productCode.ts'
 import {
   analyzeTextLocally,
   buildDayReview,
@@ -531,6 +532,16 @@ test('Админка требует вход и сохраняет сессию 
   assert.equal((await request('GET', '/api/admin/session')).result.authenticated, false)
 })
 
+test('Сканер извлекает номер товара из EAN, UPC, GS1 QR и Data Matrix', () => {
+  assert.equal(getProductCode('9526064055028', 'EAN13'), '9526064055028')
+  assert.equal(getProductCode('04252614', 'UPCE'), '042100005264')
+  assert.equal(getProductCode('https://example.test/01/09526064055028/21/Z123', 'QRCode'), '09526064055028')
+  assert.equal(getProductCode('010952606405502821Z123\x1d91ABC', 'DataMatrix'), '09526064055028')
+  assert.equal(getProductCode('(01)09526064055028(21)Z123', 'DataMatrix'), '09526064055028')
+  assert.equal(getProductCode('https://example.test/product/123/01/09526064055029', 'QRCode'), null)
+  assert.equal(getProductCode('https://example.test/product?code=09526064055028', 'QRCode'), null)
+})
+
 test('Серверный каталог ищет среди тысяч товаров с сетями и пополняется по штрихкоду', async () => {
   const search = await request('GET', '/api/foods/search?q=' + encodeURIComponent('яблоко') + '&limit=10', undefined, { cookie: userCookie })
   assert.equal(search.status, 200)
@@ -556,6 +567,9 @@ test('Серверный каталог ищет среди тысяч това�
   assert.equal(cachedBarcode.status, 200)
   assert.equal(cachedBarcode.result.product.fromCatalog, true)
   assert.deepEqual(cachedBarcode.result.product.stores, ['Пятёрочка', 'Магнит'])
+  const fromGs1 = await request('GET', '/api/barcode/04609998887776', undefined, { cookie: userCookie })
+  assert.equal(fromGs1.status, 200)
+  assert.equal(fromGs1.result.product.foodId, cachedBarcode.result.product.foodId)
 
   const matched = await request('POST', '/api/foods/match-text', { text: 'Творог 5% Тестовый 180 г' }, { cookie: userCookie })
   assert.equal(matched.status, 200)

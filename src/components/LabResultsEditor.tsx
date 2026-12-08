@@ -43,7 +43,7 @@ export function LabResultsEditor({
   return (
     <section className="bio-card glass space-y-4" aria-labelledby="lab-results-title">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5">
+        <div className="section-leading gap-2.5">
           <KaloriumIcon name="analizy" className="settings-section-icon" />
           <div>
             <h2 id="lab-results-title" className="section-title text-[17px]">Медкарта и анализы</h2>
@@ -171,8 +171,8 @@ export function LabResultsEditor({
                   onChange={(event) => onChange({ ...results, urineStatus: (event.target.value || undefined) as HealthLabResults['urineStatus'] })}>
                   <option value="">Не указан</option>
                   <option value="normal">В норме</option>
-                  <option value="salts_protein">Соли / белок</option>
-                  <option value="glucose_ketones">Сахар / кетоны</option>
+                  <option value="salts_protein">Соли/белок</option>
+                  <option value="glucose_ketones">Сахар/кетоны</option>
                 </select>
               </td>
               <td className="lab-reference">—</td>

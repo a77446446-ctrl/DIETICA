@@ -22,6 +22,40 @@ await runMigrations(pool, { appPassword: '' })
 const { handleRequest } = await import('../server/index.mjs?max-suite')
 const basic = { authorization: 'Basic ' + Buffer.from(`kalorium:${sharedPassword}`).toString('base64') }
 
+test('Диктовка в MAX запрашивает только микрофон и учитывает отказ и отмену', async () => {
+  const { requestMaxMicrophoneAccess } = await import('../src/lib/max.ts')
+  const app = { location: { hash: '' }, WebApp: undefined }
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  Object.defineProperty(globalThis, 'window', { value: app, configurable: true })
+  try {
+    const request = new AbortController()
+    assert.equal(await requestMaxMicrophoneAccess(request.signal), false)
+    app.location.hash = '#WebAppData=test'
+    const calls = []
+    const permissions = {
+      async init() { calls.push('init'); this.isInited = true },
+      async requestAccess(scopes) {
+        calls.push(scopes)
+        return { mic: { appAccessGranted: true, systemAccessGranted: true } }
+      },
+    }
+    app.WebApp = { PermissionsManager: permissions }
+    assert.equal(await requestMaxMicrophoneAccess(request.signal), true)
+    assert.deepEqual(calls, ['init', ['mic']])
+    permissions.requestAccess = async () => {
+      throw { error: { code: 'client.permissions_request_access.mic_app_permission_denied' } }
+    }
+    await assert.rejects(requestMaxMicrophoneAccess(request.signal), /Безопасность → Мини-приложения/)
+    permissions.requestAccess = async () => ({ mic: { appAccessGranted: true, systemAccessGranted: false } })
+    await assert.rejects(requestMaxMicrophoneAccess(request.signal), /настройках браузера или устройства/)
+    request.abort()
+    await assert.rejects(requestMaxMicrophoneAccess(request.signal), { name: 'AbortError' })
+  } finally {
+    if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow)
+    else delete globalThis.window
+  }
+})
+
 async function request(method, url, body, headers = {}) {
   const req = Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))])
   Object.assign(req, { method, url, headers: { host: '127.0.0.1', ...headers }, socket: { remoteAddress: '127.0.0.1' } })
