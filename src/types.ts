@@ -170,6 +170,7 @@ export interface DailyTargets {
 
 export interface AiPublicStatus {
   voiceConfigured?: boolean
+  voiceAcceptsRecordedFormat?: boolean
   photoConfigured?: boolean
   configured: boolean
   aiEnabled?: boolean

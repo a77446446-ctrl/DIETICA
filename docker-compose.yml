@@ -40,6 +40,7 @@ services:
       ASR_ENGINE: faster_whisper
       ASR_MODEL: ${WHISPER_MODEL:-base}
       ASR_QUANTIZATION: int8
+      ASR_BEAM_SIZE: ${WHISPER_BEAM_SIZE:-2}
       ASR_MODEL_PATH: /data/whisper
       MAX_PENDING_REQUESTS: 4
       MAX_UPLOAD_SIZE_MB: 5

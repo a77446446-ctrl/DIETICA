@@ -104,6 +104,7 @@ export function sanitizePublicState(userState, settings) {
   const tokenStats = settings?.tokenStats || {}
   const hasStoredKey = Boolean(aiConfig.apiKey && aiConfig.apiKey.trim().length > 0)
   const aiEnabled = aiConfig.aiEnabled !== false
+  const hasSpeechService = Boolean(getSpeechServiceUrl())
   return {
     profile: userState.profile,
     diary: userState.diary,
@@ -116,7 +117,8 @@ export function sanitizePublicState(userState, settings) {
     aiStatus: {
       configured: Boolean(aiEnabled && hasStoredKey),
       photoConfigured: Boolean(aiEnabled && (hasStoredKey || getVisionFallbackKey())),
-      voiceConfigured: Boolean(aiEnabled && (getSpeechServiceUrl() || hasStoredKey)),
+      voiceConfigured: aiEnabled && (hasSpeechService || hasStoredKey),
+      voiceAcceptsRecordedFormat: hasSpeechService,
       aiEnabled,
       hasStoredKey,
       autoLog: Boolean(aiConfig.autoLog),

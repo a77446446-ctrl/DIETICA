@@ -20,7 +20,7 @@ export async function transcribeWithWhisper(serviceUrl, { audioBase64, format })
   const url = new URL('/asr', serviceUrl)
   url.search = new URLSearchParams({
     language: 'ru', output: 'json', vad_filter: 'true',
-    initial_prompt: 'Запись в дневник питания. Русские названия блюд, способы приготовления, вес порции в граммах и количество штук.',
+    initial_prompt: 'Дневник питания. На завтрак, на обед, на ужин, на перекус. Пельмени жареные, курица запечённая, яйца варёные, овощи тушёные, овсяная каша. Вес порции в граммах и количество штук.',
   }).toString()
   const form = new FormData()
   form.append('audio_file', new Blob([audio], { type: mimeType }), `voice.${format}`)

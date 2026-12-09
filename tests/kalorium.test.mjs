@@ -4,6 +4,7 @@ import { after, test } from 'node:test'
 import { evaluateFoodAgainstHealth, filterMealIdeas, parseLabTable, resolveHealthProfile } from '../src/lib/healthLabs.ts'
 import { BUILTIN_FOODS } from '../src/data/foods.ts'
 import { getProductCode } from '../src/lib/productCode.ts'
+import { createSpeechPauseDetector } from '../src/lib/voiceActivity.ts'
 import {
   analyzeTextLocally,
   buildDayReview,
@@ -14,6 +15,25 @@ import {
   updateTeaSugarFromText,
 } from '../src/lib/nutrition.ts'
 import { createMockPgPool } from './helpers/mock-pg.mjs'
+
+test('диктовка завершается после паузы и не продлевается от короткого шума', () => {
+  const detectPause = createSpeechPauseDetector()
+  let stoppedAt
+  for (let ms = 0; ms <= 4000; ms += 20) {
+    const speaking = (ms >= 400 && ms < 900) || (ms >= 1340 && ms < 2000)
+    const click = ms === 2540 || ms === 3140
+    const level = speaking ? 0.045 + 0.025 * Math.sin(ms / 37) : click ? 0.09 : ms >= 2000 ? 0.014 : 0.004
+    if (detectPause(level, ms)) {
+      stoppedAt = ms
+      break
+    }
+  }
+  assert.ok(stoppedAt >= 3380 && stoppedAt <= 3700, `Автостоп: ${stoppedAt} мс`)
+
+  const detectSilence = createSpeechPauseDetector()
+  for (let ms = 0; ms < 6000; ms += 20) assert.equal(detectSilence(0.002, ms), false)
+  assert.equal(detectSilence(0.002, 6000), true)
+})
 
 process.env.HOST = '127.0.0.1'
 process.env.SESSION_SECRET = 'test-session-secret-more-than-thirty-two-chars'
@@ -713,7 +733,7 @@ test('Запись русской речи идёт во внутренний с
     assert.equal(target.pathname, '/asr')
     assert.equal(target.searchParams.get('language'), 'ru')
     assert.equal(target.searchParams.get('vad_filter'), 'true')
-    assert.match(target.searchParams.get('initial_prompt'), /дневник питания/)
+    assert.match(target.searchParams.get('initial_prompt'), /дневник питания/i)
     assert.equal(init.body.get('audio_file').type, 'audio/webm')
     assert.equal(init.headers, undefined)
     return unavailable ? new Response(null, { status: 503 }) : Response.json({ text: ' Два яйца и чай. ' })
@@ -1166,6 +1186,13 @@ test('Диктовка сохраняет количества у нужных �
   assert.equal(dumplings.result.mealType, 'lunch')
   assert.equal(dumplings.result.allSegmentsMatched, true)
   assert.deepEqual(dumplings.result.items.map(({ foodId, grams }) => [foodId, grams]), [['dish-pelmeni-fried', 220]])
+  const chickenWithEggs = await request('POST', '/api/foods/match-text', {
+    text: 'Курица жареная с двумя жареными яйцами.',
+  }, { cookie: userCookie })
+  assert.equal(chickenWithEggs.status, 200)
+  assert.equal(chickenWithEggs.result.allSegmentsMatched, true)
+  assert.deepEqual(chickenWithEggs.result.items.map(({ foodId }) => foodId), ['meat-chicken-breast-fried', 'dish-fried-eggs'])
+  assert.match(chickenWithEggs.result.items[1].portionNote, /из 2 яиц/)
   for (const [text, note, grams] of [
     ['два яйца жареных кусочек хлеба и борщ', /^1 кусочек/, 30],
     ['два яйца жареных, кусок хлеба 40 г и борщ', /^1 кусок/, 40],

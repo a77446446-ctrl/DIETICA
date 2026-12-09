@@ -1731,6 +1731,7 @@ export function analyzeTextLocally(
         .split(/\s+(?:с|со)\s+/i)
         .map((s) => s.trim())
         .filter((s) => s.length >= 2)
+        .map(normalizeFriedEggPhrase)
       if (subChunks.length < 2) return null
       // Если объём напитка (например «чай с сахаром 250 мл») оказался в конце после «с сахаром», переносим его к напитку
       if (subChunks.length === 2 && !/\d/.test(subChunks[0]) && /сахар/i.test(subChunks[1])) {

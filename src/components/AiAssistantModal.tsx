@@ -14,6 +14,7 @@ import type {
   UserProfile,
 } from '@/types'
 import { DEFAULT_MEAL_SCHEDULE, MEAL_LABELS, analyzeTextLocally, canAutoLogFood, guessMealBySchedule, updateTeaSugarFromText } from '@/lib/nutrition'
+import { createSpeechPauseDetector, SPEECH_PAUSE_MS } from '@/lib/voiceActivity'
 import { evaluateFoodAgainstHealth } from '@/lib/healthLabs'
 import { api } from '@/lib/api'
 import { getMaxLaunchData, readMaxQrCode, requestMaxCameraAccess, requestMaxMicrophoneAccess } from '@/lib/max'
@@ -186,8 +187,8 @@ function encodeMono16kWavBase64(audioBuffer: AudioBuffer): string {
   return btoa(binary)
 }
 
-async function encodeAudioBlobForTranscribe(blob: Blob): Promise<{ audioBase64: string; format: string }> {
-  const AudioCtx = window.AudioContext || (window as any).webkitAudioContext
+async function encodeAudioBlobForTranscribe(blob: Blob, acceptsRecordedFormat: boolean): Promise<{ audioBase64: string; format: string }> {
+  const AudioCtx = acceptsRecordedFormat ? undefined : window.AudioContext || (window as any).webkitAudioContext
   if (AudioCtx) {
     let ctx: AudioContext | null = null
     let timer: number | undefined
@@ -410,9 +411,8 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
   const startAudioMeter = async (
     owner: object,
     providedStream?: MediaStream,
-    onAudioActivity?: (avgLevel: number) => void,
+    onAudioLevel?: (level: number, now: number) => void,
   ) => {
-    stopAudioMeter()
     if (!providedStream && !navigator.mediaDevices?.getUserMedia) return
     try {
       const stream = providedStream || await navigator.mediaDevices.getUserMedia({
@@ -424,10 +424,8 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
         return
       }
       audioStreamRef.current = stream
-      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext
-      if (!AudioCtx) return
-      const ctx = new AudioCtx()
-      audioCtxRef.current = ctx
+      const ctx = audioCtxRef.current || openAudioContext()
+      if (!ctx) return
       const source = ctx.createMediaStreamSource(stream)
       const analyser = ctx.createAnalyser()
       analyser.fftSize = 64
@@ -435,9 +433,12 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
       source.connect(analyser)
 
       const bins = new Uint8Array(analyser.frequencyBinCount)
+      const waveform = onAudioLevel ? ctx.createAnalyser() : null
+      if (waveform) source.connect(waveform)
+      const samples = waveform ? new Float32Array(waveform.fftSize) : null
       setHasLiveMeter(true)
 
-      const tick = () => {
+      const tick = (time: number) => {
         analyser.getByteFrequencyData(bins)
         const now = Date.now()
         const speechBurst = now < speechBurstUntilRef.current
@@ -455,13 +456,31 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
         const avg = sum / indices.length
         setSoundActive(avg > 14 || speechBurst)
         setBarLevels(nextBars)
-        onAudioActivity?.(avg)
         audioRafRef.current = requestAnimationFrame(tick)
+        if (ctx.state === 'running' && waveform && samples) {
+          waveform.getFloatTimeDomainData(samples)
+          let power = 0
+          for (const sample of samples) power += sample * sample
+          onAudioLevel?.(Math.sqrt(power / samples.length), time)
+        }
       }
       audioRafRef.current = requestAnimationFrame(tick)
     } catch {
       // Если браузер не дал параллельный аудиопоток, остаётся анимация от SpeechRecognition
       setHasLiveMeter(false)
+    }
+  }
+
+  const openAudioContext = (): AudioContext | null => {
+    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext
+    if (!AudioCtx) return null
+    try {
+      const ctx: AudioContext = new AudioCtx()
+      audioCtxRef.current = ctx
+      if (ctx.state === 'suspended') void ctx.resume().catch(() => {})
+      return ctx
+    } catch {
+      return null
     }
   }
 
@@ -704,8 +723,8 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
             }, 2000)
             return
           }
-        } else {
-          mediaRecorderRef.current = null
+        } else if (!abort) {
+          return
         }
       }
       const recognition = recognitionRef.current
@@ -748,6 +767,9 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     voiceAbortRef.current = false
     setListeningTarget(target)
 
+    // Активируем Web Audio по нажатию, до запроса разрешения в MAX.
+    if (useServerAudioRecorder) openAudioContext()
+
     let stream: MediaStream | undefined
     if (inMax || useServerAudioRecorder) {
       const permission = new AbortController()
@@ -771,6 +793,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
       } catch (error) {
         if (!permission.signal.aborted) {
           setListeningTarget(null)
+          stopAudioMeter()
           setErrorMsg(error instanceof DOMException
             ? error.name === 'NotFoundError'
               ? 'Микрофон не найден. Подключите микрофон или введите блюдо текстом.'
@@ -792,6 +815,16 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
       }, ms)
     }
 
+    const acceptTranscript = (spoken: string) => {
+      if (target === 'main') {
+        setTextInput(spoken)
+        void runAnalysis({ text: spoken, textSource: 'voice' })
+      } else {
+        setClarifyInput(spoken)
+        void handleClarifySubmit(spoken)
+      }
+    }
+
     if (useServerAudioRecorder && stream) {
       const activeStream = stream
       const preferredMimes = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus']
@@ -808,13 +841,13 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
       } catch {
         for (const track of activeStream.getTracks()) track.stop()
         setListeningTarget(null)
+        stopAudioMeter()
         setErrorMsg('Не удалось запустить запись голоса в этом окне. Введите блюдо текстом.')
         return
       }
 
       const chunks: Blob[] = []
       const recordEpoch = analysisEpoch.current
-      let heardSpeech = false
       mediaRecorderRef.current = recorder
 
       recorder.ondataavailable = (event) => {
@@ -822,6 +855,8 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
       }
       recorder.onerror = () => {
         if (mediaRecorderRef.current !== recorder) return
+        if (voiceStopTimerRef.current !== null) window.clearTimeout(voiceStopTimerRef.current)
+        voiceStopTimerRef.current = null
         mediaRecorderRef.current = null
         clearVoiceSilenceTimer()
         setListeningTarget(null)
@@ -850,7 +885,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
         voiceUploadRef.current = upload
         const timeout = window.setTimeout(() => upload.abort(new Error('Распознавание речи заняло слишком много времени. Повторите короткую фразу или введите блюдо текстом.')), 36000)
         try {
-          const encoded = await encodeAudioBlobForTranscribe(blob)
+          const encoded = await encodeAudioBlobForTranscribe(blob, aiStatus.voiceAcceptsRecordedFormat === true)
           if (voiceUploadRef.current !== upload || recordEpoch !== analysisEpoch.current) return
           if (upload.signal.aborted) throw upload.signal.reason
           const { text } = await api.transcribeAudio(encoded, upload.signal)
@@ -860,13 +895,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
             setErrorMsg('Не удалось расслышать фразу. Попробуйте сказать ближе к микрофону или введите текстом.')
             return
           }
-          if (target === 'main') {
-            setTextInput(spoken)
-            if (!inMax) void runAnalysis({ text: spoken, textSource: 'voice' })
-          } else {
-            setClarifyInput(spoken)
-            void handleClarifySubmit(spoken)
-          }
+          acceptTranscript(spoken)
         } catch (err) {
           if (voiceUploadRef.current !== upload || recordEpoch !== analysisEpoch.current) return
           const cause = upload.signal.aborted ? upload.signal.reason : err
@@ -881,18 +910,14 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
         }
       }
 
-      // Ждём до 8 секунд начала речи и автоматически останавливаемся через 2.8 с тишины после речи
-      scheduleSilenceStop(8000)
       voiceMaxTimerRef.current = window.setTimeout(() => {
         stopListening(false)
       }, 22000)
 
-      void startAudioMeter(recorder, stream, (avg) => {
-        if (avg > 15) {
-          heardSpeech = true
-          scheduleSilenceStop(2800)
-        } else if (heardSpeech && silenceTimerRef.current === null) {
-          scheduleSilenceStop(2800)
+      const pauseDetected = createSpeechPauseDetector()
+      void startAudioMeter(recorder, stream, (level, now) => {
+        if (mediaRecorderRef.current === recorder && recorder.state === 'recording' && pauseDetected(level, now)) {
+          stopListening(false)
         }
       })
 
@@ -934,8 +959,6 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
       if (recognitionRef.current !== rec) return
       speechBurstUntilRef.current = Date.now() + 550
       setSoundActive(true)
-      // Завершаем диктовку через 2.5 секунды после последнего результата распознавания.
-      scheduleSilenceStop(2500)
       let nextFinal = ''
       let lastPiece = ''
       let interim = ''
@@ -958,6 +981,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
       }
       const combined = [nextFinal, interim].filter(Boolean).join(' ').trim()
       if (combined) {
+        scheduleSilenceStop(SPEECH_PAUSE_MS)
         latestTranscript = combined
         if (target === 'main') setTextInput(combined)
         else setClarifyInput(combined)
@@ -996,11 +1020,8 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
       stopAudioMeter()
       if (voiceAbortRef.current) return
       const spoken = latestTranscript.trim()
-      if (spoken && inMax) return
-      if (spoken && target === 'main') {
-        void runAnalysis({ text: spoken, textSource: 'voice' })
-      } else if (spoken && target === 'clarify') {
-        void handleClarifySubmit(spoken)
+      if (spoken) {
+        acceptTranscript(spoken)
       } else if (!hadError) {
         setErrorMsg('Не удалось расслышать фразу. Попробуйте сказать ближе к микрофону или введите текстом.')
       }
@@ -1471,8 +1492,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
   }
 
   const submitVoiceText = () => {
-    if (loading || transcribingVoice || !textInput.trim()) return
-    if (mainListening) stopListening(true)
+    if (loading || mainListening || transcribingVoice || !textInput.trim()) return
     void runAnalysis({ text: textInput })
   }
 
@@ -2310,7 +2330,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                     </div>
                   ) : mainListening ? (
                     <div className="text-sm font-bold text-[var(--accent-ink)]" role="status">
-                      Слушаю… Нажмите микрофон, когда закончите
+                      Слушаю… Остановлюсь после паузы
                     </div>
                   ) : (
                     <div className="text-sm font-bold text-[var(--text-primary)]">
@@ -2336,6 +2356,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                   aria-label={textOnly ? 'Название блюда и вес' : 'Текст или диктовка'}
                   autoFocus={textOnly && !initialQuery}
                   autoComplete="off"
+                  readOnly={loading || mainListening || transcribingVoice}
                   value={textInput}
                   onChange={(e) => setTextInput(e.target.value)}
                   onKeyDown={(e) => {
@@ -2349,11 +2370,11 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                 />
                 <button
                   type="button"
-                  disabled={loading || transcribingVoice || !textInput.trim()}
+                  disabled={loading || mainListening || transcribingVoice || !textInput.trim()}
                   onClick={submitVoiceText}
                   className="pill-btn accent assistant-voice-submit"
                 >
-                  {transcribingVoice ? 'Расшифровываем…' : textOnly ? 'Найти' : 'Разобрать'}
+                  {transcribingVoice ? 'Расшифровываем…' : loading ? 'Разбираем…' : textOnly ? 'Найти' : 'Разобрать'}
                 </button>
               </div>
 
