@@ -602,7 +602,7 @@ export function App() {
           <div className="glass bio-card max-w-md w-full space-y-5">
             <div className="flex items-center gap-3">
               <div className="brand-mark">
-                <KaloriumLogo className="w-8 h-8" />
+                <KaloriumLogo className="w-9 h-9" />
               </div>
               <div>
                 <h1 className="text-xl font-extrabold text-[var(--text-primary)]">DIETICA</h1>
@@ -765,7 +765,7 @@ export function App() {
           <div>
             <div className="brand" onClick={() => switchTab('diary')}>
               <div className="brand-mark">
-                <KaloriumLogo className="w-8 h-8" />
+                <KaloriumLogo className="w-9 h-9" />
               </div>
               <div>
                 <div className="brand-title">DIETICA</div>

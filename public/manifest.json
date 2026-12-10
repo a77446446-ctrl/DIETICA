@@ -4,14 +4,26 @@
   "description": "Баланс БЖУ и веса, дневник питания, распознавание еды по фото и голосу, рекомендации",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#f6faf8",
-  "theme_color": "#f97316",
+  "background_color": "#15181E",
+  "theme_color": "#15181E",
   "lang": "ru",
   "icons": [
     {
-      "src": "/icon.svg",
-      "sizes": "any",
-      "type": "image/svg+xml",
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/logo.png",
+      "sizes": "1024x1024",
+      "type": "image/png",
       "purpose": "any"
     }
   ]

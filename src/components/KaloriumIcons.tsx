@@ -126,7 +126,7 @@ export const KaloriumIcon: React.FC<KaloriumIconProps> = ({
   }
   return (
     <img
-      src={name === 'kalorium' ? '/icon.svg' : `/icons/${name}.svg`}
+      src={name === 'kalorium' ? '/logo.png' : `/icons/${name}.svg`}
       alt={alt}
       aria-hidden={alt === '' ? true : undefined}
       draggable={false}

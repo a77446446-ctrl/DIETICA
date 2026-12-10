@@ -252,14 +252,14 @@
   border: 1px solid var(--glass-border-hover);
   display: grid;
   place-items: center;
-  box-shadow: 0 6px 20px var(--accent-glow);
-  transition: background 0.35s ease, box-shadow 0.35s ease, transform 0.2s ease;
+  box-shadow: var(--glass-specular), 0 6px 16px -8px rgba(0, 0, 0, 0.45);
+  transition: background 0.35s ease, box-shadow 0.35s ease, transform 0.2s ease, border-color 0.2s ease;
   flex-shrink: 0;
 }
 
 .brand:hover .brand-mark {
   transform: translateY(-1px);
-  border-color: var(--accent-1);
+  border-color: var(--glass-border-hover);
 }
 
 /* Служебные символы и растровые изображения */
