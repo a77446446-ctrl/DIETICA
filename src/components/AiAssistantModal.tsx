@@ -296,6 +296,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
   const [hasLiveMeter, setHasLiveMeter] = useState(false)
   const [loading, setLoading] = useState(false)
   const [editingAfterResult, setEditingAfterResult] = useState(false)
+  const [voiceEditedManually, setVoiceEditedManually] = useState(false)
   const [transcribingVoice, setTranscribingVoice] = useState(false)
   const [clarifying, setClarifying] = useState(false)
   const [errorMsg, setErrorMsg] = useState('')
@@ -494,6 +495,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     setClarifying(false)
     setSaveError('')
     setTextInput(initialQuery && open ? initialQuery : '')
+    setVoiceEditedManually(false)
     setPhotoCaption('')
     setClarifyInput('')
     setLastQueryText('')
@@ -781,6 +783,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     if (transcribingVoice) return
     setErrorMsg('')
     voiceAbortRef.current = false
+    if (target === 'main') setVoiceEditedManually(false)
     setListeningTarget(target)
 
     // Активируем Web Audio по нажатию, до запроса разрешения в MAX.
@@ -1529,6 +1532,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
 
   const submitVoiceText = () => {
     if (loading || mainListening || transcribingVoice || !textInput.trim()) return
+    setVoiceEditedManually(false)
     void runAnalysis({ text: textInput })
   }
 
@@ -2404,36 +2408,43 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                   </p>
                 )}
 
-                {(!transcribingVoice || Boolean(textInput.trim())) && (
-                  <div className="assistant-voice-entry mt-3 text-left">
-                    <textarea
-                      ref={voiceInputRef}
-                      rows={2}
-                      name="kalorium-voice-text-input"
-                      aria-label="Текст или диктовка"
-                      autoComplete="off"
-                      readOnly={loading || mainListening || transcribingVoice}
-                      value={textInput}
-                      onChange={(e) => setTextInput(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                          e.preventDefault()
-                          submitVoiceText()
-                        }
-                      }}
-                      placeholder="Блюдо и примерный вес…"
-                      className="bio-input min-w-0"
-                    />
-                    <button
-                      type="button"
-                      disabled={loading || mainListening || transcribingVoice || !textInput.trim()}
-                      onClick={submitVoiceText}
-                      className="pill-btn accent assistant-voice-submit"
-                    >
-                      Разобрать
-                    </button>
-                  </div>
-                )}
+                {(!transcribingVoice || Boolean(textInput.trim())) && (() => {
+                  const showManualSubmit = voiceEditedManually && Boolean(textInput.trim()) && !loading && !mainListening && !transcribingVoice
+                  return (
+                    <div className={`assistant-voice-entry mt-3 text-left ${showManualSubmit ? '' : 'no-submit'}`}>
+                      <textarea
+                        ref={voiceInputRef}
+                        rows={2}
+                        name="kalorium-voice-text-input"
+                        aria-label="Текст или диктовка"
+                        autoComplete="off"
+                        readOnly={loading || mainListening || transcribingVoice}
+                        value={textInput}
+                        onChange={(e) => {
+                          setTextInput(e.target.value)
+                          setVoiceEditedManually(Boolean(e.target.value.trim()))
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                            e.preventDefault()
+                            submitVoiceText()
+                          }
+                        }}
+                        placeholder="Блюдо и примерный вес…"
+                        className="bio-input min-w-0"
+                      />
+                      {showManualSubmit && (
+                        <button
+                          type="button"
+                          onClick={submitVoiceText}
+                          className="pill-btn accent assistant-voice-submit"
+                        >
+                          Разобрать
+                        </button>
+                      )}
+                    </div>
+                  )
+                })()}
               </div>}
 
               {textOnly && <div className="assistant-voice-entry">

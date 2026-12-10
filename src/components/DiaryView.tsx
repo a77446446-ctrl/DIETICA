@@ -24,6 +24,7 @@ interface DiaryViewProps {
   stepsByDate?: Record<string, ActivityDayLog>
   weightHistory?: { date: string; weightKg: number; time?: string }[]
   onOpenAiModal: (mode: 'camera' | 'voice' | 'barcode', mealHint?: MealType) => void
+  onOpenTextInput?: () => void
   onOpenDatabaseForMeal: (meal: MealType) => void
   onAddDiaryItems?: (
     items: Array<Partial<DiaryEntry> & { mealType: MealType; date: string; name: string }>,
@@ -78,6 +79,7 @@ export const DiaryView: React.FC<DiaryViewProps> = ({
   stepsByDate = {},
   weightHistory = [],
   onOpenAiModal,
+  onOpenTextInput,
   onOpenDatabaseForMeal,
   onAddDiaryItems,
   onUpdateEntry,
@@ -329,7 +331,15 @@ export const DiaryView: React.FC<DiaryViewProps> = ({
                     {Math.abs(remainingKcal).toLocaleString('ru-RU')}
                   </div>
                 </div>
-              </div> : <button type="button" className="chip hero-set-goal" onClick={onGoToSettings}>Указать дневную цель</button>}
+              </div> : (
+                <div className="diary-hero-actions">
+                  <button type="button" className="pill-btn diary-write-dish-btn" onClick={() => (onOpenTextInput ? onOpenTextInput() : onOpenAiModal('voice'))}>
+                    <KaloriumIcon name="vvod-teksta" className="w-4 h-4 shrink-0" />
+                    <span>Записать блюдо</span>
+                  </button>
+                  <button type="button" className="chip hero-set-goal" onClick={onGoToSettings}>Указать дневную цель</button>
+                </div>
+              )}
 
               {/* Единый спектр Б/Ж/У */}
               {totals.kcal > 0 && <div>
@@ -358,16 +368,23 @@ export const DiaryView: React.FC<DiaryViewProps> = ({
                 <p>{fiberTip.detail}</p>
               </div>
             )}
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-              <button type="button" className="pill-btn accent px-4" onClick={onGoToProgress}>
-                Разобрать день <span aria-hidden="true">→</span>
+            <div className="diary-hero-actions">
+              <button type="button" className="pill-btn diary-write-dish-btn" onClick={() => (onOpenTextInput ? onOpenTextInput() : onOpenAiModal('voice'))}>
+                <KaloriumIcon name="vvod-teksta" className="w-4 h-4 shrink-0" />
+                <span>Записать блюдо</span>
               </button>
-              {labTip && onGoToSettings && (
+              <button type="button" className="pill-btn diary-review-day-btn" onClick={onGoToProgress}>
+                <span>Разобрать день</span>
+                <span className="diary-review-arrow" aria-hidden="true">→</span>
+              </button>
+            </div>
+            {labTip && onGoToSettings && (
+              <div>
                 <button type="button" onClick={onGoToSettings} className="text-xs font-semibold text-[var(--text-secondary)] hover:underline">
                   Настройки анализов
                 </button>
-              )}
-            </div>
+              </div>
+            )}
           </div>}
         </section>
 

@@ -884,19 +884,6 @@ export function App() {
                 </button>
               </div>
 
-              <div className="omni-actions omni-actions-mobile" role="group" aria-label="Текстовый ввод еды">
-                <button
-                  type="button"
-                  onClick={() => handleOpenAi('text')}
-                  className="icon-btn omni-action-btn omni-text-entry"
-                  title="Текстовый ввод еды"
-                  aria-label="Текстовый ввод"
-                >
-                  <KaloriumIcon name="vvod-teksta" className="omni-action-icon" />
-                  <span className="omni-action-label">Текстовый ввод</span>
-                </button>
-              </div>
-
               <form
                 className="omni-bar"
                 onSubmit={(event) => {
@@ -973,6 +960,7 @@ export function App() {
                 stepsByDate={state.stepsByDate}
                 weightHistory={state.weightHistory}
                 onOpenAiModal={(mode, mealHint) => handleOpenAi(mode, mealHint)}
+                onOpenTextInput={() => handleOpenAi('text')}
                 onOpenDatabaseForMeal={(meal) => {
                   setDbDefaultMeal(meal)
                   switchTab('database')
