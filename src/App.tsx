@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Loader2 } from 'lucide-react'
+import { Loader2, Plus } from 'lucide-react'
 import type { AiFoodJob, AppState, AuthSessionState, DiaryEntry, FoodAnalysisMode, FoodItem, MealType, UserProfile } from '@/types'
 import { BUILTIN_FOODS } from '@/data/foods'
 import { api, SESSION_TIMEOUT_MS } from '@/lib/api'
@@ -851,7 +851,7 @@ export function App() {
 
             {tab === 'diary' && (
             <div className="omni-shell glass">
-              <div className="omni-actions" role="group" aria-label="Способ добавления еды">
+              <div className="omni-actions omni-actions-desktop" role="group" aria-label="Способ добавления еды">
                 <button
                   type="button"
                   onClick={() => handleOpenAi('voice', undefined, undefined, true)}
@@ -881,6 +881,19 @@ export function App() {
                 >
                   <KaloriumIcon name="shtrihkod" className="omni-action-icon" />
                   <span className="omni-action-label">Штрихкод</span>
+                </button>
+              </div>
+
+              <div className="omni-actions omni-actions-mobile" role="group" aria-label="Текстовый ввод еды">
+                <button
+                  type="button"
+                  onClick={() => handleOpenAi('text')}
+                  className="icon-btn omni-action-btn omni-text-entry"
+                  title="Текстовый ввод еды"
+                  aria-label="Текстовый ввод"
+                >
+                  <KaloriumIcon name="vvod-teksta" className="omni-action-icon" />
+                  <span className="omni-action-label">Текстовый ввод</span>
                 </button>
               </div>
 
@@ -1052,8 +1065,14 @@ export function App() {
           {navItems[1].icon}
           <span>Продукты</span>
         </button>
-        <button type="button" className="dock-text-btn" onClick={() => handleOpenAi('text')} aria-label="Добавить еду текстом" title="Добавить еду текстом">
-          <KaloriumIcon name="vvod-teksta" className="w-7 h-7" variant="on-accent" />
+        <button
+          type="button"
+          className="dock-capture-btn"
+          onClick={() => handleOpenAi('voice')}
+          aria-label="Добавить еду: голос, фото или штрихкод и QR"
+          title="Голос, фото или штрихкод / QR"
+        >
+          <Plus className="w-7 h-7" strokeWidth={2.5} aria-hidden="true" />
         </button>
         <button
           type="button"

@@ -654,7 +654,7 @@ const PIECE_WITH_MODIFIER = new RegExp(
   'g',
 )
 
-const SINGLE_SLICE = /^(?:кусочек|кусок|ломтик)(?=\s|$)/
+const SINGLE_SLICE = /^(?:кусочек|кусок|ломтик|(?:(?:чайн(?:ая|ой|ую)|столов(?:ая|ой|ую))\s+)?(?:ложк(?:а|ой|у)|ложечк(?:а|ой|у)))(?=\s|$)/
 
 function normalizePortionWording(text: string) {
   return normalizeRu(text).replace(PIECE_WITH_MODIFIER, '$1 $3 $2').replace(SINGLE_SLICE, '1 $&')
@@ -1924,8 +1924,13 @@ export function analyzeTextLocally(
       return null
     }
 
+    const hasMeasuredWithAddon = hasWithPreposition && new RegExp(
+      `\\s+(?:с|со)\\s+(?:[^,.]*\\s)?(?:${FOOD_UNIT_RE.source}|\\d+(?:[.,]\\d+)?\\s*(?:г|гр|грамм\\S*|мл)|(?:чайн\\S*\\s+|столов\\S*\\s+)?ложк(?:а|ой|у)|ложечк(?:а|ой|у))`,
+      'i',
+    ).test(normalizeRu(expandSpoonAbbreviations(chunk)))
+
     if (bestFood && bestScore >= 165 && bestCoverage >= 0.9) {
-      const splitSubs = hasWithPreposition && hasExtraIngredient ? trySplitWithPreposition() : null
+      const splitSubs = hasWithPreposition && (hasExtraIngredient || hasMeasuredWithAddon) ? trySplitWithPreposition() : null
       if (splitSubs) {
         for (const h of splitSubs) {
           if (h.bestFood) pushMatchedChunk(h.sub, h.bestFood, h.bestScore, h.usedStore)
@@ -1963,6 +1968,18 @@ export function analyzeTextLocally(
         }
       } else {
         unresolvedItems.push({ name: rawChunk, reason: 'catalog' })
+      }
+    }
+  }
+
+  const hasSeparateSourCream = items.some((it) => it.foodId?.startsWith('dairy-sour-cream'))
+  if (hasSeparateSourCream) {
+    for (const item of items) {
+      if (item.foodId === 'soup-borsch') {
+        item.name = 'Борщ классический'
+        item.portionNote = item.portionNote && !/сметан/i.test(item.portionNote)
+          ? `${item.portionNote} · сметана отдельно`
+          : item.portionNote || 'Сметана учтена отдельно'
       }
     }
   }

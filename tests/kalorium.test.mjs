@@ -1234,6 +1234,23 @@ test('Диктовка сохраняет количества у нужных �
   }
   const honeyTea = analyzeTextLocally('сладкий чай с двумя ложечками мёда', BUILTIN_FOODS)
   assert.deepEqual(honeyTea.items.map(({ foodId, grams }) => [foodId, grams]), [['drink-tea', 250], ['des-honey', 20]])
+
+  for (const [text, expectedCreamGrams] of [
+    ['борщ с 2 ложками сметаны', 50],
+    ['борщ с двумя ложками сметаны', 50],
+    ['борщ со сметаной 2 ложки', 50],
+    ['борщ с ложкой сметаны', 25],
+    ['борщ с 2 ч. ложками сметаны', 10],
+  ] ) {
+    const borschtResult = analyzeTextLocally(text, BUILTIN_FOODS)
+    assert.equal(borschtResult.allSegmentsMatched, true, text)
+    assert.deepEqual(
+      borschtResult.items.map(({ foodId, grams }) => [foodId, grams]),
+      [['soup-borsch', 350], ['dairy-sour-cream-15', expectedCreamGrams]],
+      text,
+    )
+    assert.equal(borschtResult.items[0].name, 'Борщ классический', text)
+  }
 })
 
 test('Разговорные фразы, время приёма пищи и диктовка без запятых сразу находят базовые блюда в полной базе', async () => {

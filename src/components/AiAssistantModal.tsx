@@ -367,6 +367,8 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
   const voiceMaxTimerRef = useRef<number | null>(null)
   const voiceStopTimerRef = useRef<number | null>(null)
   const voiceAbortRef = useRef(false)
+  const audibleSpeechRef = useRef(false)
+  const speechFinalizeRef = useRef<((forceFallback?: boolean) => void) | null>(null)
   const audioCtxRef = useRef<AudioContext | null>(null)
   const audioStreamRef = useRef<MediaStream | null>(null)
   const audioRafRef = useRef<number | null>(null)
@@ -700,12 +702,14 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
   const stopListening = (abort = false) => {
     voicePermissionRef.current?.abort()
     voicePermissionRef.current = null
+    if (voiceStopTimerRef.current !== null) {
+      window.clearTimeout(voiceStopTimerRef.current)
+      voiceStopTimerRef.current = null
+    }
     if (abort) {
       voiceUploadRef.current?.abort()
       voiceUploadRef.current = null
       setTranscribingVoice(false)
-      if (voiceStopTimerRef.current !== null) window.clearTimeout(voiceStopTimerRef.current)
-      voiceStopTimerRef.current = null
     }
     clearVoiceSilenceTimer()
     voiceAbortRef.current = abort
@@ -730,13 +734,22 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
       const recognition = recognitionRef.current
       if (abort) {
         recognitionRef.current = null
+        speechFinalizeRef.current = null
         recognition?.abort()
       } else if (recognition) {
+        setListeningTarget(null)
+        stopAudioMeter()
         recognition.stop()
+        voiceStopTimerRef.current = window.setTimeout(() => {
+          if (recognitionRef.current === recognition) {
+            speechFinalizeRef.current?.(true)
+          }
+        }, 450)
         return
       }
     } catch {
       recognitionRef.current = null
+      speechFinalizeRef.current = null
       mediaRecorderRef.current = null
     }
     setListeningTarget(null)
@@ -757,6 +770,9 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     if (!SpeechRec && !useServerAudioRecorder) {
       setErrorMsg('Голосовой ввод поддерживается в Chrome, Edge, Safari и MAX. Можно просто написать текстом.')
       return
+    }
+    if (recognitionRef.current && !listening) {
+      stopListening(true)
     }
     if (listening || voicePermissionRef.current || recognitionRef.current || mediaRecorderRef.current) {
       stopListening(false)
@@ -946,8 +962,11 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     rec.interimResults = true
     rec.continuous = !isMobileUa
     recognitionRef.current = rec
+    audibleSpeechRef.current = false
     if (!isMobileUa) {
-      void startAudioMeter(rec)
+      void startAudioMeter(rec, undefined, (level) => {
+        if (level > 0.015) audibleSpeechRef.current = true
+      })
     }
 
     // Ждём до 8 секунд до первой фразы, чтобы пользователь успел собраться с мыслями
@@ -955,6 +974,53 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
 
     let latestTranscript = ''
     let hadError = false
+    const finalizeRecognition = (forceTimeout = false, errorCode?: string) => {
+      if (recognitionRef.current !== rec) return
+      recognitionRef.current = null
+      speechFinalizeRef.current = null
+      if (voiceStopTimerRef.current !== null) {
+        window.clearTimeout(voiceStopTimerRef.current)
+        voiceStopTimerRef.current = null
+      }
+      clearVoiceSilenceTimer()
+      setListeningTarget(null)
+      stopAudioMeter()
+      if (forceTimeout) {
+        try {
+          rec.abort()
+        } catch {
+          // ignore
+        }
+      }
+      if (voiceAbortRef.current) return
+      const spoken = latestTranscript.trim()
+      if (spoken) {
+        acceptTranscript(spoken)
+        return
+      }
+      const canFallbackToRecorder = Boolean(
+        serverVoiceAvailable && hasRecorder && !preferServerVoiceRef.current &&
+        (audibleSpeechRef.current || forceTimeout || errorCode === 'network' || errorCode === 'service-not-allowed'),
+      )
+      if (canFallbackToRecorder) {
+        preferServerVoiceRef.current = true
+        if (errorCode === 'network' || errorCode === 'service-not-allowed') {
+          void startVoiceDictation(target)
+          return
+        }
+        setErrorMsg('Браузер не распознал речь — переключили на встроенную запись. Нажмите микрофон ещё раз или введите текстом.')
+        return
+      }
+      if (errorCode === 'not-allowed' || errorCode === 'service-not-allowed') {
+        setErrorMsg('Клиент не разрешил диктовку. Проверьте доступ к микрофону в браузере или MAX либо введите блюдо текстом.')
+      } else if (errorCode === 'audio-capture' || errorCode === 'network') {
+        setErrorMsg('Не удалось запустить распознавание речи. Проверьте микрофон и соединение либо введите блюдо текстом.')
+      } else if (!hadError || errorCode === 'no-speech') {
+        setErrorMsg('Не удалось расслышать фразу. Попробуйте сказать ближе к микрофону или введите текстом.')
+      }
+    }
+    speechFinalizeRef.current = (forceTimeout = false) => finalizeRecognition(forceTimeout)
+
     rec.onresult = (event: any) => {
       if (recognitionRef.current !== rec) return
       speechBurstUntilRef.current = Date.now() + 550
@@ -990,46 +1056,16 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     rec.onerror = (event: { error: string }) => {
       if (recognitionRef.current !== rec) return
       hadError = true
-      recognitionRef.current = null
-      clearVoiceSilenceTimer()
-      setListeningTarget(null)
-      stopAudioMeter()
-      if (
-        (event.error === 'network' || event.error === 'service-not-allowed') &&
-        serverVoiceAvailable &&
-        hasRecorder &&
-        !preferServerVoiceRef.current
-      ) {
-        preferServerVoiceRef.current = true
-        void startVoiceDictation(target)
-        return
-      }
-      if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
-        setErrorMsg('Клиент не разрешил диктовку. Проверьте доступ к микрофону в браузере или MAX либо введите блюдо текстом.')
-      } else if (event.error === 'audio-capture' || event.error === 'network') {
-        setErrorMsg('Не удалось запустить распознавание речи. Проверьте микрофон и соединение либо введите блюдо текстом.')
-      } else if (event.error === 'no-speech') {
-        setErrorMsg('Не удалось расслышать фразу. Попробуйте сказать ближе к микрофону или введите текстом.')
-      }
+      finalizeRecognition(false, event.error)
     }
     rec.onend = () => {
-      if (recognitionRef.current !== rec) return
-      recognitionRef.current = null
-      clearVoiceSilenceTimer()
-      setListeningTarget(null)
-      stopAudioMeter()
-      if (voiceAbortRef.current) return
-      const spoken = latestTranscript.trim()
-      if (spoken) {
-        acceptTranscript(spoken)
-      } else if (!hadError) {
-        setErrorMsg('Не удалось расслышать фразу. Попробуйте сказать ближе к микрофону или введите текстом.')
-      }
+      finalizeRecognition(false)
     }
     try {
       rec.start()
     } catch {
       recognitionRef.current = null
+      speechFinalizeRef.current = null
       clearVoiceSilenceTimer()
       setListeningTarget(null)
       stopAudioMeter()
@@ -2081,28 +2117,28 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                 type="button"
                 onClick={() => switchMode('voice')}
                 aria-pressed={mode === 'voice'}
-                className={`chip ${mode === 'voice' ? 'active' : ''}`}
+                className={`chip assistant-mode-btn ${mode === 'voice' ? 'active' : ''}`}
               >
-                <KaloriumIcon name="golos" className="w-4 h-4" variant={mode === 'voice' ? 'on-accent' : 'default'} />
+                <KaloriumIcon name="golos" className="w-7 h-7" variant={mode === 'voice' ? 'on-accent' : 'default'} />
                 <span>Голос</span>
               </button>
               <button
                 type="button"
                 onClick={() => switchMode('camera')}
                 aria-pressed={mode === 'camera'}
-                className={`chip ${mode === 'camera' ? 'active' : ''}`}
+                className={`chip assistant-mode-btn ${mode === 'camera' ? 'active' : ''}`}
               >
-                <KaloriumIcon name="foto-edy" className="w-4 h-4" variant={mode === 'camera' ? 'on-accent' : 'default'} />
+                <KaloriumIcon name="foto-edy" className="w-7 h-7" variant={mode === 'camera' ? 'on-accent' : 'default'} />
                 <span>Фото</span>
               </button>
               <button
                 type="button"
                 onClick={() => switchMode('barcode')}
                 aria-pressed={mode === 'barcode'}
-                className={`chip ${mode === 'barcode' ? 'active' : ''}`}
+                className={`chip assistant-mode-btn ${mode === 'barcode' ? 'active' : ''}`}
               >
-                <KaloriumIcon name="shtrihkod" className="w-4 h-4" variant={mode === 'barcode' ? 'on-accent' : 'default'} />
-                <span>Штрихкод</span>
+                <KaloriumIcon name="shtrihkod" className="w-7 h-7" variant={mode === 'barcode' ? 'on-accent' : 'default'} />
+                <span>Штрихкод / QR</span>
               </button>
             </div>
 
@@ -2274,10 +2310,12 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
           {(mode === 'voice' || mode === 'text') && showInput && (
             <div className={`space-y-3 ${loading ? 'assistant-locked' : ''}`} inert={loading}>
               {!textOnly && <div
-                className="assistant-voice-stage text-center rounded-2xl border transition-colors"
+                className={`assistant-voice-stage text-center rounded-2xl border transition-colors ${
+                  mainListening ? 'is-listening' : transcribingVoice || loading ? 'is-processing' : ''
+                }`}
                 style={{
-                  background: mainListening ? 'var(--accent-soft)' : 'var(--input-bg)',
-                  borderColor: mainListening ? 'var(--accent-1)' : 'var(--glass-border)',
+                  background: mainListening || transcribingVoice ? 'var(--accent-soft)' : 'var(--input-bg)',
+                  borderColor: mainListening || transcribingVoice ? 'var(--accent-1)' : 'var(--glass-border)',
                 }}
               >
                 <button
@@ -2287,9 +2325,11 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                   className={`assistant-mic mx-auto flex items-center justify-center text-white transition ${
                     mainListening
                       ? 'bg-[var(--c-danger)] mic-pulse'
-                      : !speechSupported || !secureContextOk
-                        ? 'icon-btn opacity-45 cursor-not-allowed'
-                        : 'icon-btn primary mic-ready'
+                      : transcribingVoice || loading
+                        ? 'icon-btn primary is-processing'
+                        : !speechSupported || !secureContextOk
+                          ? 'icon-btn opacity-45 cursor-not-allowed'
+                          : 'icon-btn primary mic-ready'
                   }`}
                   title={
                     !secureContextOk
@@ -2316,31 +2356,46 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                       className="wave-bar"
                       style={{
                         height: mainListening ? (hasLiveMeter ? `${h}px` : undefined) : '10px',
-                        opacity: mainListening ? (soundActive ? 1 : 0.65) : 0.35,
+                        opacity: mainListening ? (soundActive ? 1 : 0.65) : transcribingVoice || loading ? 0.55 : 0.35,
                       }}
                     />
                   ))}
                 </div>
 
-                {!loading && (
-                  transcribingVoice ? (
-                    <div className="space-y-2">
-                      <p className="text-sm font-bold text-[var(--accent-ink)]" role="status">Расшифровываем вашу речь…</p>
-                      <button type="button" className="chip" onClick={() => stopListening(true)}>Отменить диктовку</button>
-                    </div>
-                  ) : mainListening ? (
+                {loading ? (
+                  <div className="space-y-1">
+                    <p className="text-sm font-bold text-[var(--accent-ink)]" role="status">
+                      Разбираем блюда и считаем КБЖУ…
+                    </p>
+                  </div>
+                ) : transcribingVoice ? (
+                  <div className="space-y-2.5">
+                    <p className="text-sm font-bold text-[var(--accent-ink)]" role="status">Расшифровываем вашу речь…</p>
+                    <button type="button" className="pill-btn assistant-voice-cancel mx-auto" onClick={() => stopListening(true)}>
+                      Отменить
+                    </button>
+                  </div>
+                ) : mainListening ? (
+                  <div className="space-y-2.5">
                     <div className="text-sm font-bold text-[var(--accent-ink)]" role="status">
-                      Слушаю… Остановлюсь после паузы
+                      {mediaRecorderRef.current
+                        ? 'Слушаю… Нажмите микрофон или кнопку ниже, когда закончите'
+                        : 'Слушаю… Остановлюсь после паузы'}
                     </div>
-                  ) : (
-                    <div className="text-sm font-bold text-[var(--text-primary)]">
-                      {!secureContextOk
-                        ? 'Для микрофона нужен HTTPS — введите блюдо текстом ниже'
-                        : speechSupported
-                          ? 'Нажмите микрофон и продиктуйте блюдо'
-                          : 'Голос не поддерживается в этом браузере — введите текстом ниже'}
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      <button type="button" className="pill-btn accent assistant-voice-done" onClick={() => stopListening(false)}>
+                        Готово, разобрать
+                      </button>
                     </div>
-                  )
+                  </div>
+                ) : (
+                  <div className="text-sm font-bold text-[var(--text-primary)]">
+                    {!secureContextOk
+                      ? 'Для микрофона нужен HTTPS — введите блюдо текстом ниже'
+                      : speechSupported
+                        ? 'Нажмите микрофон и продиктуйте блюдо'
+                        : 'Голос не поддерживается в этом браузере — введите текстом ниже'}
+                  </div>
                 )}
 
                 <p className="text-xs text-[var(--text-muted)] max-w-md mx-auto mt-1.5">
@@ -2388,27 +2443,6 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                   )}
                 </div>
               )}
-
-              {!textOnly && <div className="flex flex-wrap gap-1.5">
-                  {[
-                    'На завтрак 2 варёных яйца, овсянка на молоке 250 г и капучино',
-                    'На обед гречка 200 г, куриная грудка гриль 150 г и огурец',
-                    'Творог 5% 180 г и банан на перекус',
-                  ].map((sample) => (
-                    <button
-                      key={sample}
-                      type="button"
-                      onClick={() => {
-                        if (mainListening) stopListening(true)
-                        setTextInput(sample)
-                        void runAnalysis({ text: sample })
-                      }}
-                      className="chip assistant-example"
-                    >
-                      {sample}
-                    </button>
-                  ))}
-              </div>}
             </div>
           )}
 
@@ -2437,25 +2471,49 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                 )}
               </div>
               )}
-              <div className="flex flex-wrap gap-2">
+              <div className="barcode-actions-row">
                 {!cameraActive && !cameraOpening && (
-                  <button type="button" className="chip" disabled={loading || readingBarcode} onClick={() => {
-                    setBarcodeProduct(null)
-                    setBarcodeMissingCode('')
-                    setBarcodeNonFood(null)
-                    setBarcodeSaved(false)
-                    setErrorMsg('')
-                    void startCamera()
-                  }}>
-                    {barcodeProduct || barcodeMissingCode || barcodeNonFood ? 'Сканировать другой код' : 'Включить камеру'}
+                  <button
+                    type="button"
+                    className="pill-btn barcode-action-btn"
+                    disabled={loading || readingBarcode}
+                    onClick={() => {
+                      setBarcodeProduct(null)
+                      setBarcodeMissingCode('')
+                      setBarcodeNonFood(null)
+                      setBarcodeSaved(false)
+                      setErrorMsg('')
+                      void startCamera()
+                    }}
+                  >
+                    <KaloriumIcon name="obnovit" className="w-4 h-4" />
+                    <span>
+                      {barcodeProduct || barcodeMissingCode || barcodeNonFood
+                        ? 'Сканировать другой код'
+                        : cameraError
+                          ? 'Повторить камеру'
+                          : 'Включить камеру'}
+                    </span>
                   </button>
                 )}
-                <button type="button" className="chip" disabled={loading || readingBarcode} onClick={() => barcodeFileRef.current?.click()}>
-                  Считать со снимка
+                <button
+                  type="button"
+                  className={`pill-btn ${cameraActive ? '' : 'accent'} barcode-action-btn`}
+                  disabled={loading || readingBarcode}
+                  onClick={() => barcodeFileRef.current?.click()}
+                >
+                  <KaloriumIcon name="foto-edy" className="w-4 h-4" variant={cameraActive ? 'default' : 'on-accent'} />
+                  <span>{cameraActive ? 'Считать по фото' : 'Сфотографировать код'}</span>
                 </button>
                 {Boolean(getMaxLaunchData()) && !cameraActive && !cameraOpening && (
-                  <button type="button" className="chip" disabled={loading || readingBarcode} onClick={() => void readBarcode()}>
-                    Сканер QR в MAX
+                  <button
+                    type="button"
+                    className="pill-btn barcode-action-btn"
+                    disabled={loading || readingBarcode}
+                    onClick={() => void readBarcode()}
+                  >
+                    <KaloriumIcon name="shtrihkod" className="w-4 h-4" />
+                    <span>Сканер QR в MAX</span>
                   </button>
                 )}
               </div>
@@ -2513,8 +2571,9 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                           if (file) void handleReadFoodLabel(file)
                         }}
                       />
-                      <button type="button" className="chip" disabled={readingLabel || savingMissingBarcode} onClick={() => labelFileRef.current?.click()}>
-                        {readingLabel ? 'Читаем этикетку…' : 'Заполнить по фото этикетки'}
+                      <button type="button" className="pill-btn barcode-action-btn" disabled={readingLabel || savingMissingBarcode} onClick={() => labelFileRef.current?.click()}>
+                        <KaloriumIcon name="foto-edy" className="w-4 h-4" />
+                        <span>{readingLabel ? 'Читаем этикетку…' : 'Заполнить по фото этикетки'}</span>
                       </button>
                     </div>
                   )}

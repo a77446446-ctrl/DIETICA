@@ -26,17 +26,13 @@ const PREFERRED_VISION_MODELS = [
 ]
 
 const PREFERRED_AUDIO_MODELS = [
+  'gemini-2.5-flash',
+  'gemini-2.0-flash',
   'gemini-3.8-flash',
   'gemini-3.7-flash',
-  'gemini-2.5-flash',
   'gemini-2.5-pro',
-  'gemini-2.0-flash',
   'gpt-4o-mini-audio-preview',
   'gpt-4o-audio-preview',
-  'gpt-5.4-mini',
-  'gpt-5.4',
-  'gpt-4o-mini',
-  'gpt-4o',
 ]
 
 const PREFERRED_TEXT_MODELS = [
@@ -63,7 +59,7 @@ function isTextOnlyModel(model) {
 function isAudioCapableModel(model) {
   const m = String(model || '').toLowerCase()
   if (isTextOnlyModel(m) || /^claude/i.test(m)) return false
-  return /^gemini/i.test(m) || /audio/i.test(m) || /^gpt-(?:4o|5)/i.test(m)
+  return /^gemini/i.test(m) || /audio/i.test(m)
 }
 
 function isVisionCapableModel(model) {
@@ -98,7 +94,7 @@ export function pickPreferredModel(availableModels, currentModel, kind = 'text')
   }
   if (kind === 'audio') {
     const dynamicAudio = list.find((m) => isAudioCapableModel(m))
-    if (dynamicAudio) return dynamicAudio
+    return dynamicAudio || null
   }
   if (kind === 'vision') {
     const dynamicVision = list.find((m) => isVisionCapableModel(m))
@@ -820,11 +816,11 @@ export async function callPositionChatCompletion({
       : []
   const fallbackCandidates = Array.from(
     new Set([
-      primaryModel,
+      ...(primaryModel ? [primaryModel] : []),
       ...preferredList.filter((m) => availableModels.length === 0 || availableModels.includes(m)),
       ...dynamicExtras,
     ]),
-  ).slice(0, kind === 'vision' ? 3 : 4)
+  ).slice(0, kind === 'vision' ? 3 : kind === 'audio' ? 2 : 4)
   const candidates = (apiKey ? (fallbackKey ? fallbackCandidates.slice(0, 1) : fallbackCandidates) : [])
     .map((candidateModel) => ({ baseUrl, apiKey, model: candidateModel, direct: false }))
   if (fallbackKey) candidates.push({ baseUrl: 'https://api.openai.com/v1', apiKey: fallbackKey, model: 'gpt-5.4-mini', temperature: null, direct: true })
@@ -849,7 +845,8 @@ export async function callPositionChatCompletion({
         const reserve = kind === 'vision' && remainingModels > 0
           ? remainingModels * Math.min(VISION_FALLBACK_RESERVE_MS, Math.floor(remaining / (remainingModels + 1)))
           : 0
-        const timeoutMs = Math.min(remaining - reserve, attempt === 0 ? FIRST_ATTEMPT_MS : remaining)
+        const firstLimit = kind === 'audio' ? 12000 : FIRST_ATTEMPT_MS
+        const timeoutMs = Math.min(remaining - reserve, attempt === 0 ? firstLimit : remaining)
         const signal = AbortSignal.timeout(timeoutMs)
         const startedAt = Date.now()
         try {
@@ -982,6 +979,7 @@ export async function analyzeFoodWithPositionApi(db, payload, catalogHints = [],
 Используй указанный пользователем приём пищи или вариант "${fallbackMeal}" по умолчанию.
 Используй вес из описания. Если указан объём, количество или только название/фото, оцени стандартный вес порции.
 Для сладкого чая или кофе всегда возвращай напиток без сахара («Чай чёрный / зелёный без сахара» и т.п.) и «Сахар-песок» отдельными позициями (1 ч. ложка = 5 г), не объединяя их в оценку ассистента.
+Для борща или супа с отдельно указанной сметаной в ложках или граммах (например «борщ с 2 ложками сметаны») возвращай основное блюдо («Борщ классический») и «Сметана 15%» отдельными позициями (1 ст. ложка сметаны = 25 г, 1 ч. ложка = 5 г).
 Сохраняй названное количество и единицу у каждого продукта. В portionNote укажи количество, вес одной единицы и суммарный вес, когда вес можно оценить. Указанный пользователем суммарный вес имеет приоритет. Для поштучного продукта, названного в единственном числе без количества, оцени одну единицу и укажи её вес. Для тоста в тостере считай обычный кусочек за 22 г. Пиши короткое описание порции с числом и граммами.
 Сохраняй названное блюдо, вид мяса, часть продукта, способ приготовления и существенные добавки. Если способ неизвестен, используй нейтральное название.
 Если видна этикетка, используй название и бренд с упаковки.
@@ -1223,6 +1221,9 @@ export async function transcribeAudioWithPositionApi(db, { audioBase64, format =
     'Если на записи тишина или неразборчивый шум без речи, верни пустую строку.'
 
   try {
+    if (!audioModel) {
+      throw Object.assign(new Error('Нет аудио-чат модели'), { statusCode: 400 })
+    }
     const completion = await callPositionChatCompletion({
       aiConfig: db.aiConfig,
       availableModels,
