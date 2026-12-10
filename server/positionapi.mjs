@@ -26,8 +26,8 @@ const PREFERRED_VISION_MODELS = [
 ]
 
 const PREFERRED_AUDIO_MODELS = [
-  'gemini-2.5-flash',
   'gemini-2.0-flash',
+  'gemini-2.5-flash',
   'gemini-3.8-flash',
   'gemini-3.7-flash',
   'gemini-2.5-pro',

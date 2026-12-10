@@ -2349,14 +2349,14 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                 </button>
 
                 {/* Живая звуковая волна */}
-                <div className={`waveform ${mainListening ? 'listening' : ''} ${mainListening && !hasLiveMeter ? 'idle-pulse' : ''}`}>
+                <div className={`waveform ${mainListening || transcribingVoice || loading ? 'listening' : ''} ${((mainListening && !hasLiveMeter) || transcribingVoice || loading) ? 'idle-pulse' : ''}`}>
                   {barLevels.map((h, i) => (
                     <span
                       key={i}
                       className="wave-bar"
                       style={{
-                        height: mainListening ? (hasLiveMeter ? `${h}px` : undefined) : '10px',
-                        opacity: mainListening ? (soundActive ? 1 : 0.65) : transcribingVoice || loading ? 0.55 : 0.35,
+                        height: mainListening ? (hasLiveMeter ? `${h}px` : undefined) : (transcribingVoice || loading ? undefined : '10px'),
+                        opacity: mainListening ? (soundActive ? 1 : 0.65) : transcribingVoice || loading ? 0.85 : 0.35,
                       }}
                     />
                   ))}
@@ -2398,18 +2398,51 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                   </div>
                 )}
 
-                <p className="text-xs text-[var(--text-muted)] max-w-md mx-auto mt-1.5">
-                  Например: «На обед тарелка борща 350 г со сметаной, два куска хлеба и яблоко»
-                </p>
+                {!mainListening && !transcribingVoice && !loading && !textInput.trim() && (
+                  <p className="text-xs text-[var(--text-muted)] max-w-md mx-auto mt-1.5">
+                    Например: «На обед тарелка борща 350 г со сметаной, два куска хлеба и яблоко»
+                  </p>
+                )}
+
+                {(!transcribingVoice || Boolean(textInput.trim())) && (
+                  <div className="assistant-voice-entry mt-3 text-left">
+                    <textarea
+                      ref={voiceInputRef}
+                      rows={2}
+                      name="kalorium-voice-text-input"
+                      aria-label="Текст или диктовка"
+                      autoComplete="off"
+                      readOnly={loading || mainListening || transcribingVoice}
+                      value={textInput}
+                      onChange={(e) => setTextInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                          e.preventDefault()
+                          submitVoiceText()
+                        }
+                      }}
+                      placeholder="Блюдо и примерный вес…"
+                      className="bio-input min-w-0"
+                    />
+                    <button
+                      type="button"
+                      disabled={loading || mainListening || transcribingVoice || !textInput.trim()}
+                      onClick={submitVoiceText}
+                      className="pill-btn accent assistant-voice-submit"
+                    >
+                      Разобрать
+                    </button>
+                  </div>
+                )}
               </div>}
 
-              <div className="assistant-voice-entry">
+              {textOnly && <div className="assistant-voice-entry">
                 <textarea
                   ref={voiceInputRef}
                   rows={2}
                   name="kalorium-voice-text-input"
-                  aria-label={textOnly ? 'Название блюда и вес' : 'Текст или диктовка'}
-                  autoFocus={textOnly && !initialQuery}
+                  aria-label="Название блюда и вес"
+                  autoFocus={!initialQuery}
                   autoComplete="off"
                   readOnly={loading || mainListening || transcribingVoice}
                   value={textInput}
@@ -2420,7 +2453,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                       submitVoiceText()
                     }
                   }}
-                  placeholder={textOnly ? 'Например, омлет 150 г' : 'Напишите или продиктуйте блюдо и примерный вес...'}
+                  placeholder="Например, омлет 150 г"
                   className="bio-input min-w-0"
                 />
                 <button
@@ -2429,9 +2462,9 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                   onClick={submitVoiceText}
                   className="pill-btn accent assistant-voice-submit"
                 >
-                  {transcribingVoice ? 'Расшифровываем…' : loading ? 'Разбираем…' : textOnly ? 'Найти' : 'Разобрать'}
+                  Найти
                 </button>
-              </div>
+              </div>}
 
               {!loading && errorMsg && (
                 <div className="rounded-2xl p-3 text-xs border border-[var(--c-danger)]/40 bg-[var(--c-danger)]/10 text-[var(--c-danger)] font-medium">

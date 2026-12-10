@@ -1030,6 +1030,29 @@ test('Картошка жареная с мясом даёт картофель 
   assert.ok(meatAlts.some((alt) => alt.foodId === 'meat-beef-fried'))
   assert.ok(meatAlts.every((alt) => !/чебурек|блинчик|бургер|печен/i.test(alt.name)))
 
+  const friedFish = await request('POST', '/api/foods/match-text', { text: 'рыба жареная' }, { cookie: userCookie })
+  assert.equal(friedFish.status, 200)
+  assert.equal(friedFish.result.allSegmentsMatched, true)
+  assert.equal(friedFish.result.items[0].foodId, 'fish-generic-fried')
+  assert.ok(!/котлет/i.test(friedFish.result.items[0].name))
+  assert.ok((friedFish.result.items[0].alternatives || []).every((alt) => !/котлет|бургер|ролл|пельмен/i.test(alt.name)))
+
+  const friedFishReversed = await request('POST', '/api/foods/match-text', { text: 'жареная рыба' }, { cookie: userCookie })
+  assert.equal(friedFishReversed.status, 200)
+  assert.equal(friedFishReversed.result.allSegmentsMatched, true)
+  assert.equal(friedFishReversed.result.items[0].foodId, 'fish-generic-fried')
+
+  const plainFish = await request('POST', '/api/foods/match-text', { text: 'рыба' }, { cookie: userCookie })
+  assert.equal(plainFish.status, 200)
+  assert.equal(plainFish.result.allSegmentsMatched, true)
+  assert.equal(plainFish.result.items[0].foodId, 'fish-generic-cooked')
+  assert.ok((plainFish.result.items[0].alternatives || []).some((alt) => alt.foodId === 'fish-generic-fried'))
+
+  const fishCutlet = await request('POST', '/api/foods/match-text', { text: 'жареная рыбная котлета' }, { cookie: userCookie })
+  assert.equal(fishCutlet.status, 200)
+  assert.equal(fishCutlet.result.allSegmentsMatched, true)
+  assert.equal(fishCutlet.result.items[0].foodId, 'dish-cutlet-fish-fried')
+
   const potatoMushrooms = await request('POST', '/api/foods/match-text', { text: 'картошка жареная с грибами' }, { cookie: userCookie })
   assert.equal(potatoMushrooms.status, 200)
   assert.equal(potatoMushrooms.result.allSegmentsMatched, true)

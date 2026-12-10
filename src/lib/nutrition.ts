@@ -871,6 +871,10 @@ function scoreFoodMatch(
     } else if (segProfile.proteinStems.length > 0) {
       const proteinHit = segProfile.proteinStems.some((ps) => candProfile.proteinStems.includes(ps))
       if (!proteinHit) continue
+      const isDerivedProcessedDish = candProfile.coreStems.some((cs) =>
+        /^(?:котлет|биточ|тефтел|фрикад|пельмен|мант|хинкал|вареник|бургер|фишбургер|ролл|суши|онигир|пок|пирож|пирог|блин|чебурек|шаурм|кулебяк|суп|ух|борщ|солянк|салат|заливн|бутерброд|канап|паштет|форшмак|печен|сердц|желуд|ливер|почк)$/.test(cs),
+      )
+      if (isDerivedProcessedDish) continue
     }
 
     // Проверка конфликта вида мяса (курица vs свинина vs баранина)
@@ -1114,6 +1118,16 @@ function collectFoodAlternatives(
       !(food.stores && food.stores.length) &&
       !isMeatNonCut &&
       (segProfile.methodStems.length === 0 || segProfile.methodStems.some((ms) => nameProf.methodStems.includes(ms)))
+    const isFishNonWhole = /(?:котлет|биточ|тефтел|бургер|ролл|суши|онигир|пок|паэл|блин|пирог|пирож|кулебяк|пельмен|уха|суп|салат|заливн|форшмак|паштет|икра|палочк|печен|маринад|консерв)/i.test(food.name)
+    const isGenericFishMatch =
+      anchorProtein === 'рыб' &&
+      segProfile.coreStems.length === 0 &&
+      bestFood.category === 'Рыба и морепродукты' &&
+      food.id.startsWith('fish-') &&
+      !food.brand &&
+      !(food.stores && food.stores.length) &&
+      !isFishNonWhole &&
+      (segProfile.methodStems.length === 0 || segProfile.methodStems.some((ms) => nameProf.methodStems.includes(ms)))
     const namePrepHead = normalizeRu(baseWithoutParens).match(/^(.+?)\s+(?:с|со|под|над|на|в|во|из|к)\s+(.+)$/)
     const prepHeadCores = namePrepHead ? analyzeWordsProfile(matchWords(namePrepHead[1])).coreStems : []
     const matchesByBaseAndSyn = Boolean(
@@ -1131,6 +1145,7 @@ function collectFoodAlternatives(
       segProfile.coreStems.every((cs) => allCandStems.has(cs))
     const primaryMatches =
       isGenericMeatMatch ||
+      isGenericFishMatch ||
       (anchorInPrepHead &&
         matchesAllGrainType && (
         (anchorCore && baseNameProf.coreStems[0] === anchorCore) ||
@@ -1141,6 +1156,7 @@ function collectFoodAlternatives(
 
     if (!primaryMatches) continue
     if (anchorCore === 'мяс' && isMeatNonCut) continue
+    if (anchorProtein === 'рыб' && segProfile.coreStems.length === 0 && isFishNonWhole) continue
 
     // Если не просили миндальное/сгущённое молоко, не пускаем сгущёнку в основные варианты молока
     if (anchorCore === 'молок' && !askingDairySub && /сгущен/i.test(food.name)) {
@@ -1165,7 +1181,7 @@ function collectFoodAlternatives(
         anchorInPrepHead &&
         (baseNameProf.coreStems[0] === anchorCore || (segProfile.coreStems.length > 0 && segProfile.coreStems.every((cs) => allCandStems.has(cs))))
       if (!startsWithAnchor || extraCores.length > 7) continue
-    } else if (!isGenericMeatMatch) {
+    } else if (!isGenericMeatMatch && !isGenericFishMatch) {
       if (extraCores.length > 1) continue
       if (extraCores.length === 1 && !synonymCores.includes(anchorCore || '')) continue
     }
@@ -1174,7 +1190,9 @@ function collectFoodAlternatives(
     const popularMeatBoost =
       isGenericMeatMatch && /^meat-(?:pork-fried|beef-fried|chicken-breast-fried|lamb-leg-fried|pork-boiled|beef-boiled|chicken-breast-boil|lamb-leg-boiled)$/i.test(food.id)
         ? 180
-        : 0
+        : isGenericFishMatch && /^fish-(?:generic-fried|generic-cooked|cod|pollock|flounder|hake|smelt|salmon-baked|trout-baked)$/i.test(food.id)
+          ? 160
+          : 0
     const builtinAltBoost = !storeHint && isBuiltinOrCustomFood(food) ? 60 : 0
     candidates.push({ food, priority: score + popularMeatBoost + builtinAltBoost + (food.imageUrl ? 15 : 0) })
   }
